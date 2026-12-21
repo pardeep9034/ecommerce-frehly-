@@ -6,12 +6,13 @@ import QuickNavBar from "@/components/dashboard/QuickNavBar";
 import PageHeader from "@/components/dashboard/PageHeader";
 import TableSkeleton from "@/components/dashboard/TableSkeleton";
 import Pagination from "@/components/common/Pagination";
-import { toast } from "@/components/ui/sonner";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import useProduct, { useAdminProducts, useProductStatusCounts } from "@/hooks/use-product";
 import useCategory from "@/hooks/use-category";
 import useBrand from "@/hooks/use-brand";
 import useProductType from "@/hooks/use-productType";
+import ProductImportDialog from "@/components/dashboard/ProductImportDialog";
+import { getToken, getTokenRole } from "@/lib/tokenStorage";
 
 const EMPTY = [];
 
@@ -27,6 +28,9 @@ const Products = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
+  const [isImportOpen, setIsImportOpen] = useState(false);
+  // The catalog is the super admin's (the server checks too).
+  const canImport = getTokenRole(getToken()) === "SUPER_ADMIN";
 
   useEffect(() => {
     const timer = setTimeout(() => setSearch(searchInput.trim()), 400);
@@ -129,14 +133,16 @@ const Products = () => {
         description="Manage your catalog, pricing and availability."
         action={
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => toast("Import CSV isn't wired up yet")}
-              className="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
-            >
-              <Upload className="h-4 w-4" />
-              Import CSV
-            </button>
+            {canImport && (
+              <button
+                type="button"
+                onClick={() => setIsImportOpen(true)}
+                className="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <Upload className="h-4 w-4" />
+                Import CSV
+              </button>
+            )}
             <button
               type="button"
               onClick={openAddModal}
@@ -247,6 +253,8 @@ const Products = () => {
           onPageChange={setCurrentPage}
         />
       )}
+
+      {isImportOpen && <ProductImportDialog onClose={() => setIsImportOpen(false)} />}
 
       <ProductModal
         open={isModalOpen}

@@ -2,6 +2,7 @@ import ResponseUtil from "../../utils/response.js";
 import orderService from "./order.service.js";
 import logger from "../../utils/Logger.js";
 import AppError from "../../utils/AppError.js";
+import { getSeller } from "../../utils/orderRules.js";
 
 const parsePositiveInt = (value) => {
   const parsed = Number.parseInt(value, 10);
@@ -64,6 +65,15 @@ class OrderController {
     }
   }
 
+  async getRepeatCustomerIds(req, res, next) {
+    try {
+      const result = await orderService.getRepeatCustomerIds(req.query, req.user);
+      return ResponseUtil.success(res, result, "Repeat customers fetched successfully");
+    } catch (error) {
+      return next(error);
+    }
+  }
+
   async getOrderDetails(req, res, next) {
     try {
       const orderId = parsePositiveInt(req.params.orderId);
@@ -72,6 +82,10 @@ class OrderController {
       }
 
       const result = await orderService.getOrderDetails(orderId, req.user, { withStaffNames: true });
+      // The order summary's header (business name, GSTIN): customers can't read config-service themselves.
+      if (result.status === "DELIVERED") {
+        result.seller = await getSeller();
+      }
       return ResponseUtil.success(res, result, "Order details fetched successfully");
     } catch (error) {
       return next(error);
@@ -170,7 +184,8 @@ class OrderController {
 
   async handlePaymentWebhook(req, res, next) {
     try {
-      const signature = req.headers["x-payment-signature"];
+      // Razorpay signs with x-razorpay-signature; the mock gateway's test events use x-payment-signature
+      const signature = req.headers["x-razorpay-signature"] || req.headers["x-payment-signature"];
       const result = await orderService.processPaymentWebhook(req.rawBody, signature);
       logger.info("order.payment.webhook_processed", { orderId: result?.id || result?.order?.id });
       return ResponseUtil.success(res, result, "Webhook processed successfully");
@@ -224,6 +239,53 @@ class OrderController {
       return ResponseUtil.success(res, result, "Payment refunded successfully");
     } catch (error) {
       logger.error("order.payment.refund_failed", { ...actorContext(req), orderId: req.params.orderId, error: error.message });
+      return next(error);
+    }
+  }
+
+  async goodwillRefund(req, res, next) {
+    try {
+      const orderId = parsePositiveInt(req.params.orderId);
+      if (!orderId) {
+        return ResponseUtil.error(res, "Invalid order ID", 400);
+      }
+
+      const result = await orderService.goodwillRefund(orderId, req.body, req.user);
+      logger.info("order.goodwill_refund.sent", { ...actorContext(req), orderId, amount: req.body.amount });
+      return ResponseUtil.success(res, result, "Refund sent", 201);
+    } catch (error) {
+      logger.error("order.goodwill_refund.failed", { ...actorContext(req), orderId: req.params.orderId, error: error.message });
+      return next(error);
+    }
+  }
+
+  async retryRefund(req, res, next) {
+    try {
+      const orderId = parsePositiveInt(req.params.orderId);
+      const refundId = parsePositiveInt(req.params.refundId);
+      if (!orderId || !refundId) {
+        return ResponseUtil.error(res, "Invalid order or refund ID", 400);
+      }
+
+      const result = await orderService.retryRefund(orderId, refundId, req.user);
+      logger.info("order.refund.retried", { ...actorContext(req), orderId, refundId });
+      return ResponseUtil.success(res, result, "Refund sent");
+    } catch (error) {
+      logger.error("order.refund.retry_failed", { ...actorContext(req), orderId: req.params.orderId, error: error.message });
+      return next(error);
+    }
+  }
+
+  async verifyPayment(req, res, next) {
+    try {
+      const orderId = parsePositiveInt(req.params.orderId);
+      if (!orderId) {
+        return ResponseUtil.error(res, "Invalid order ID", 400);
+      }
+
+      const result = await orderService.verifyPayment(orderId, req.user);
+      return ResponseUtil.success(res, result, "Payment checked");
+    } catch (error) {
       return next(error);
     }
   }

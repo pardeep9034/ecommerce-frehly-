@@ -2,7 +2,14 @@
 import AppError from "../../utils/AppError.js";
 import { generateSku } from "../../utils/helper.js";
 import variantRepository from "../repository/variant.repository.js";
+import productImageRepository from "../repository/productImage.repository.js";
+import { removeHostedImage } from "../../utils/imageStorage.js";
 import logger from "../../utils/Logger.js";
+
+// The primary image, else the first by sort_order; null when there is none.
+export const firstImage = (images = []) =>
+    (images.find((image) => image.is_primary) ?? [...images].sort((a, b) => a.sort_order - b.sort_order)[0])?.image_url ?? null;
+
 const VariantServices = {
     async searchVariantsByProductName(search) {
         try {
@@ -33,6 +40,7 @@ const VariantServices = {
                 include: [
                     {
                         association: "product",
+                        include: [{ association: "images" }],
                     },
                     {
                         association: "measurementUnit",
@@ -54,7 +62,10 @@ const VariantServices = {
         variant_name: `${data.quantity} ${data.measurementUnit?.name ?? ""}`,
         price: data.price,
         mrp: data.mrp,
-        image: data.images.image_url??null,
+        // the pack's own picture, else the product's (cart lines, order items)
+        image: firstImage(data.images) ?? firstImage(data.product?.images),
+        // the cart greys out a pack switched off since it was added
+        on_sale: data.status === "ACTIVE" && data.product?.status === "ACTIVE",
             };
         });
 
@@ -169,10 +180,12 @@ const VariantServices = {
 
     async deleteVariant(id) {
         try {
-            const deleted = await variantRepository.deleteVariant(id);
+            const images = await productImageRepository.findAll({ variant_id: id }, { attributes: ["image_url"] });
+            const deleted = await variantRepository.deleteVariant(id); // its images go with it (ON DELETE CASCADE)
             if (!deleted) {
                 throw new AppError("Variant not found", 404);
             }
+            for (const image of images) await removeHostedImage(image.image_url);
             return {
                 success: true,
                 message: "Variant deleted successfully",

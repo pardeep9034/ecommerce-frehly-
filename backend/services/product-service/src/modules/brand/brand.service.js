@@ -1,6 +1,7 @@
 import BrandRepository from "../repository/brand.repository.js";
 import SlugMaker from "../../utils/slugMaker.js";
 import AppError from "../../utils/AppError.js";
+import { removeHostedImage } from "../../utils/imageStorage.js";
 
 class brandService{
     async createBrand(brandData){
@@ -50,6 +51,7 @@ class brandService{
             }
             updateData.slug=await SlugMaker(updateData.name?updateData.name:existingBrand.name);
             const brand=await BrandRepository.updateById(id,updateData);
+            if(updateData.logo_url && updateData.logo_url!==existingBrand.logo_url) await removeHostedImage(existingBrand.logo_url);
             return brand;
         }catch(error){
             if (error instanceof AppError) throw error;
@@ -63,6 +65,7 @@ class brandService{
               throw new AppError("Brand not found", 404);
             }
             const brand=await BrandRepository.deleteById(id);
+            await removeHostedImage(existingBrand.logo_url);
             return brand;
         }catch(error){
             if (error instanceof AppError) throw error;

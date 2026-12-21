@@ -12,48 +12,33 @@ import {
   Loader2
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
-import { useDispatch } from "react-redux";
-import { addToCart } from "@/redux/cartSlice";
 import { useQuery } from "@tanstack/react-query";
 import ProductApi from "@/apis/productApi";
 import useVariant from "@/hooks/use-variant";
 import useProduct from "@/hooks/use-product";
 import { useStoreStock, applyStoreStock } from "@/hooks/use-inventory";
-import { useAddToCartMutation } from "@/hooks/use-addToCart";
+import { useCart } from "@/hooks/use-addToCart";
 import ShopProductCard from "@/components/freshly/ShopProductCard";
 
 const NO_VARIANTS = [];
 
 const ShopProductDetail = () => {
   const { productId } = useParams();
-  const dispatch = useDispatch();
   const [selectedId, setSelectedId] = useState(null);
   const [quantity, setQuantity] = useState(1);
-  const addToCartMutation = useAddToCartMutation();
+  const cart = useCart();
 
   const handleAddToCart = () => {
     if (!selectedVariant || !selectedVariant.in_stock) return;
-    addToCartMutation.mutate(
-      { variant_id: selectedVariant.id, quantity },
-      {
-        onSuccess: (response) => {
-          const cartItem = response?.data?.data;
-          dispatch(
-            addToCart({
-              id: cartItem?.id,
-              cart_id: cartItem?.cart_id,
-              product_id: product.id,
-              variant_id: selectedVariant.id,
-              product_name: product.name,
-              image: product.image,
-              variant_name: selectedVariant.variant_name,
-              quantity: quantity,
-              price: selectedVariant.price
-            })
-          );
-        }
-      }
-    );
+    cart.add.mutate({
+      product_id: product.id,
+      variant_id: selectedVariant.id,
+      product_name: product.name,
+      image: product.image,
+      variant_name: selectedVariant.variant_name,
+      quantity,
+      price: selectedVariant.price
+    });
   };
 
   // Storefront read: 404 unless the product is ACTIVE; only its ACTIVE variants, maybe none (own key, the admin page
@@ -263,7 +248,7 @@ const ShopProductDetail = () => {
 
                 <button
                   onClick={handleAddToCart}
-                  disabled={!selectedVariant?.in_stock || addToCartMutation.isPending}
+                  disabled={!selectedVariant?.in_stock || cart.add.isPending}
                   className="flex-1 min-w-[200px] flex h-12 items-center justify-center gap-2 rounded-xl bg-primary px-8 py-3 text-base font-bold text-white shadow-lg shadow-primary/20 transition-all hover:scale-105 hover:bg-primary/90 disabled:pointer-events-none disabled:bg-muted-foreground disabled:shadow-none"
                 >
                   <ShoppingCart className="h-5 w-5" />

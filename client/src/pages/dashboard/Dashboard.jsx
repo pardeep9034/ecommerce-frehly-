@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 import { Users, Package, CreditCard, Lock } from "lucide-react";
 import PageHeader from "@/components/dashboard/PageHeader";
+import { Skeleton } from "@/components/ui/skeleton";
 import { WarehouseSelect } from "@/components/dashboard/WarehousePicker";
 import { useSelectedWarehouse } from "@/hooks/use-selected-warehouse";
 import { StatusBadge } from "@/components/dashboard/OrderTable";
@@ -15,12 +15,20 @@ import { getToken, getTokenRole } from "@/lib/tokenStorage";
 import InventoryApi from "@/apis/inventoryApi";
 import { getWarehouseStatus } from "@/lib/warehouseStatus";
 
+// recharts loads after the rest of the page; the skeleton holds the chart's space meanwhile.
+const OrdersPerDayChart = lazy(() => import("@/components/dashboard/OrdersPerDayChart"));
+
 const Dashboard = () => {
   const [chartRange, setChartRange] = useState("7");
-  const { warehouseId } = useSelectedWarehouse();
+  const { warehouseId: selectedId, setWarehouseId, locked } = useSelectedWarehouse();
+  // "All warehouses" is the Dashboard's own choice; the other admin pages keep the selected store.
+  const [allChosen, setAllChosen] = useState(false);
+  const showAll = !locked && (allChosen || !selectedId);
+  const warehouseId = showAll ? "" : selectedId;
 
   const { counts, byGroup, isLoading: countsLoading } = useOrderStatusCounts(warehouseId);
-  const { stats } = useOrderStats(warehouseId, Number(chartRange));
+  const { stats } = useOrderStats(warehouseId, Number(chartRange), showAll ? "warehouse" : undefined);
+  const { warehouses: allWarehouses, isLoading: allWarehousesLoading } = useWarehouse(1, 100);
   const { orders: latestOrders, isLoading: ordersLoading } = useAdminOrders({ statuses: null, page: 1, limit: 5, warehouseId });
   const { warehouses, isLoading: warehousesLoading } = useWarehouse(1, 5);
   const { summary } = usePartnerSummary();
@@ -67,12 +75,30 @@ const Dashboard = () => {
 
   const failedPayments = (counts.PAYMENT_FAILED || 0) + (counts.PAYMENT_EXPIRED || 0);
 
+  // One row per warehouse (stores with no orders show zeros), plus orders that have no store.
+  const byWarehouse = useMemo(() => {
+    // Wait for the names too, or a store would show as "#id" and stores without orders would be missing.
+    if (!showAll || !stats?.warehouses || allWarehousesLoading) return [];
+    const blocks = new Map(stats.warehouses.map((block) => [String(block.warehouse_id), block]));
+    const rows = allWarehouses.map((warehouse) => ({ id: warehouse.id, name: warehouse.name, block: blocks.get(String(warehouse.id)) }));
+    const known = new Set(rows.map((row) => String(row.id)));
+    stats.warehouses
+      .filter((block) => !known.has(String(block.warehouse_id)))
+      .forEach((block) => rows.push({ id: block.warehouse_id, name: block.warehouse_id == null ? "No warehouse" : `#${block.warehouse_id}`, block }));
+    return rows;
+  }, [showAll, stats, allWarehouses, allWarehousesLoading]);
+
+  const openWarehouse = (id) => {
+    setAllChosen(false);
+    setWarehouseId(id);
+  };
+
   return (
     <div className="space-y-6 lg:space-y-7">
       <PageHeader
         title="Overview"
         description="A snapshot of today's sales, orders and stock health."
-        action={<WarehouseSelect />}
+        action={<WarehouseSelect all={showAll} onAllChange={setAllChosen} />}
       />
 
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
@@ -119,6 +145,51 @@ const Dashboard = () => {
         </div>
       </section>
 
+      {showAll && (
+        <section className="overflow-hidden rounded-2xl border border-border bg-white shadow-card">
+          <h2 className="px-5 py-3.5 font-display text-base font-semibold text-foreground">By warehouse</h2>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-t border-border bg-muted text-muted-foreground">
+                  <th className="px-5 py-3 text-left font-medium">Warehouse</th>
+                  <th className="px-5 py-3 text-right font-medium">Orders today</th>
+                  <th className="px-5 py-3 text-right font-medium">Revenue today</th>
+                  <th className="px-5 py-3 text-right font-medium">Orders · {chartRange} days</th>
+                  <th className="px-5 py-3 text-right font-medium">Avg. order to door</th>
+                  <th className="px-5 py-3 text-right font-medium">Cancelled</th>
+                </tr>
+              </thead>
+              <tbody>
+                {byWarehouse.map(({ id, name, block }) => (
+                  <tr key={id ?? "none"} className="border-t border-border">
+                    <td className="px-5 py-3.5">
+                      {id == null ? (
+                        <span className="text-muted-foreground">{name}</span>
+                      ) : (
+                        <button type="button" onClick={() => openWarehouse(id)} className="font-medium text-primary hover:underline">
+                          {name}
+                        </button>
+                      )}
+                    </td>
+                    <td className="px-5 py-3.5 text-right text-foreground">{block?.today.orders ?? 0}</td>
+                    <td className="px-5 py-3.5 text-right text-foreground">{money(block?.today.revenue)}</td>
+                    <td className="px-5 py-3.5 text-right text-foreground">{block ? block.perDay.reduce((sum, row) => sum + row.orders, 0) : 0}</td>
+                    <td className="px-5 py-3.5 text-right text-muted-foreground">{block?.avgDeliveryMinutes != null ? `${block.avgDeliveryMinutes} min` : "—"}</td>
+                    <td className="px-5 py-3.5 text-right text-muted-foreground">{block?.cancelRate != null ? `${block.cancelRate}%` : "—"}</td>
+                  </tr>
+                ))}
+                {(!stats?.warehouses || allWarehousesLoading) && (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-8 text-center text-muted-foreground">Loading…</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[2fr_1fr_1fr]">
         <section className="rounded-2xl border border-border bg-white p-5 shadow-card">
           <div className="mb-3.5 flex items-center justify-between gap-3">
@@ -140,17 +211,9 @@ const Dashboard = () => {
             </div>
           </div>
           <div className="h-48">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
-                <XAxis dataKey="day" tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }} axisLine={false} tickLine={false} interval={chartRange === "30" ? 4 : 0} />
-                <YAxis tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }} axisLine={false} tickLine={false} width={36} />
-                <Tooltip
-                  contentStyle={{ backgroundColor: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "8px", fontSize: "13px" }}
-                />
-                <Bar dataKey="orders" fill="hsl(var(--primary))" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            <Suspense fallback={<Skeleton className="h-full w-full" aria-label="Loading chart" />}>
+              <OrdersPerDayChart data={chartData} dense={chartRange === "30"} />
+            </Suspense>
           </div>
         </section>
 

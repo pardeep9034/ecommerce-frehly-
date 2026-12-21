@@ -1,6 +1,10 @@
 import { Op } from "sequelize";
 import BaseRepository from "./baseRepository.js";
 
+// Orders that count for a customer: never-paid ones (pending, failed, expired payment) don't. Optionally one store's only.
+const placedOrders = (warehouseId) =>
+  `status NOT IN ('PENDING_PAYMENT', 'PAYMENT_FAILED', 'PAYMENT_EXPIRED')${warehouseId ? " AND warehouse_id = :warehouseId" : ""}`;
+
 class OrderRepository extends BaseRepository {
   constructor() {
     super("Order");
@@ -25,7 +29,8 @@ class OrderRepository extends BaseRepository {
         { association: "address" },
         { association: "payments" },
         { association: "statusHistory" },
-        { association: "returns" }
+        { association: "returns" },
+        { association: "refunds" }
       ],
       ...options
     });
@@ -53,9 +58,11 @@ class OrderRepository extends BaseRepository {
     });
   }
 
-  // Aggregates for the admin dashboards. All three run in the database and return a handful of rows,
+  // Aggregates for the admin dashboards. All four run in the database and return a handful of rows,
   // so the cost stays small however many orders exist. `warehouseId` null = every warehouse.
-  async getStats({ warehouseId, days, tz }) {
+  // `byWarehouse`: GROUPING SETS add one group per warehouse next to the all-store one, in the same pass.
+  // Every row carries `total` (true = the all-store / requested-store group) and `warehouse_id`.
+  async getStats({ warehouseId, days, tz, byWarehouse = false }) {
     const Model = await this.getModel();
     const run = (sql) =>
       Model.sequelize.query(sql, {
@@ -64,44 +71,59 @@ class OrderRepository extends BaseRepository {
       });
     const whereWarehouse = warehouseId ? "AND warehouse_id = :warehouseId" : "";
     const since = "((now() AT TIME ZONE :tz)::date - (:days - 1))::timestamp AT TIME ZONE :tz";
+    // warehouse_id is nullable, so GROUPING() (not a NULL id) marks the all-store rows.
+    const group = byWarehouse ? "warehouse_id, GROUPING(warehouse_id) = 1 AS total" : "NULL::bigint AS warehouse_id, true AS total";
+    const groupBy = (cols) =>
+      byWarehouse ? `GROUP BY GROUPING SETS ((warehouse_id${cols ? `, ${cols}` : ""}), (${cols}))` : cols ? `GROUP BY ${cols}` : "";
 
     const [byStatus, perDay, delivery, pack] = await Promise.all([
-      run(`SELECT status, COUNT(*)::int AS count FROM orders WHERE true ${whereWarehouse} GROUP BY status`),
-      // One row per calendar day (empty days included) so the chart has no gaps.
+      run(`SELECT ${group}, status, COUNT(*)::int AS count FROM orders WHERE true ${whereWarehouse} ${groupBy("status")}`),
+      // One row per group and calendar day (empty days included) so the chart has no gaps.
       run(`
         WITH days AS (
           SELECT generate_series((now() AT TIME ZONE :tz)::date - (:days - 1), (now() AT TIME ZONE :tz)::date, interval '1 day')::date AS day
         ), agg AS (
-          SELECT (placed_at AT TIME ZONE :tz)::date AS day,
+          SELECT ${group}, day,
                  COUNT(*)::int AS orders,
                  COUNT(*) FILTER (WHERE status = 'CANCELLED')::int AS cancelled,
                  COALESCE(SUM(total_amount - refunded_amount)
                    FILTER (WHERE payment_status = 'SUCCESS' AND status <> 'CANCELLED'), 0)::float AS revenue
-          FROM orders
-          WHERE placed_at >= ${since} ${whereWarehouse}
-          GROUP BY 1
+          FROM (SELECT *, (placed_at AT TIME ZONE :tz)::date AS day FROM orders WHERE placed_at >= ${since} ${whereWarehouse}) o
+          ${groupBy("day")}
+        ), groups AS (
+          SELECT NULL::bigint AS warehouse_id, true AS total
+          ${byWarehouse ? "UNION ALL SELECT DISTINCT warehouse_id, false FROM orders" : ""}
         )
-        SELECT to_char(d.day, 'YYYY-MM-DD') AS date,
+        SELECT g.warehouse_id, g.total,
+               to_char(d.day, 'YYYY-MM-DD') AS date,
                COALESCE(a.orders, 0) AS orders,
                COALESCE(a.cancelled, 0) AS cancelled,
                COALESCE(a.revenue, 0) AS revenue
-        FROM days d LEFT JOIN agg a ON a.day = d.day
+        FROM groups g CROSS JOIN days d
+        LEFT JOIN agg a ON a.day = d.day AND a.total = g.total AND a.warehouse_id IS NOT DISTINCT FROM g.warehouse_id
         ORDER BY d.day`),
-      // Pickup -> delivered, for orders delivered inside the window.
+      // Pickup -> delivered, for orders delivered inside the window. Starts from those DELIVERED rows (index on
+      // new_status, created_at) rather than looking up the history of every order.
       run(`
-        SELECT ROUND(AVG(EXTRACT(EPOCH FROM (d.at - p.at)) / 60))::int AS minutes
-        FROM orders o
-        JOIN LATERAL (SELECT MIN(created_at) AS at FROM order_status_history WHERE order_id = o.id AND new_status = 'PICKED_UP') p ON true
-        JOIN LATERAL (SELECT MIN(created_at) AS at FROM order_status_history WHERE order_id = o.id AND new_status = 'DELIVERED') d ON true
-        WHERE p.at IS NOT NULL AND d.at IS NOT NULL AND d.at >= ${since} ${whereWarehouse.replace("warehouse_id", "o.warehouse_id")}`),
+        WITH done AS (
+          SELECT order_id, MIN(created_at) AS at FROM order_status_history
+          WHERE new_status = 'DELIVERED' AND created_at >= ${since} GROUP BY order_id
+        ), pick AS (
+          SELECT h.order_id, MIN(h.created_at) AS at FROM order_status_history h JOIN done USING (order_id)
+          WHERE h.new_status = 'PICKED_UP' GROUP BY h.order_id
+        )
+        SELECT ${group}, ROUND(AVG(EXTRACT(EPOCH FROM (done.at - pick.at)) / 60))::int AS minutes
+        FROM done JOIN pick USING (order_id) JOIN orders o ON o.id = done.order_id
+        WHERE true ${whereWarehouse} ${groupBy("")}`),
       // Placed -> packed, for orders packed today (the store's pick + pack time).
       run(`
-        SELECT ROUND(AVG(EXTRACT(EPOCH FROM (packed_at - placed_at)) / 60))::int AS minutes
+        SELECT ${group}, ROUND(AVG(EXTRACT(EPOCH FROM (packed_at - placed_at)) / 60))::int AS minutes
         FROM orders
-        WHERE packed_at >= (now() AT TIME ZONE :tz)::date::timestamp AT TIME ZONE :tz AND placed_at IS NOT NULL ${whereWarehouse}`)
+        WHERE packed_at >= (now() AT TIME ZONE :tz)::date::timestamp AT TIME ZONE :tz AND placed_at IS NOT NULL ${whereWarehouse}
+        ${groupBy("")}`)
     ]);
 
-    return { byStatus, perDay, avgDeliveryMinutes: delivery[0]?.minutes ?? null, avgPackMinutesToday: pack[0]?.minutes ?? null };
+    return { byStatus, perDay, delivery, pack };
   }
 
   // Per-customer numbers for the admin Customers page. Orders that never got paid/placed
@@ -115,7 +137,7 @@ class OrderRepository extends BaseRepository {
         replacements: { userIds, tz, warehouseId },
         type: Model.sequelize.QueryTypes.SELECT
       });
-    const placed = `status NOT IN ('PENDING_PAYMENT', 'PAYMENT_FAILED', 'PAYMENT_EXPIRED')${warehouseId ? " AND warehouse_id = :warehouseId" : ""}`;
+    const placed = placedOrders(warehouseId);
     const monthStart = "(date_trunc('month', now() AT TIME ZONE :tz)) AT TIME ZONE :tz";
 
     const [perUser, recent, summary] = await Promise.all([
@@ -148,11 +170,25 @@ class OrderRepository extends BaseRepository {
     return { perUser, recent, summary: summary[0] };
   }
 
+  // Customers with 2+ counted orders: the Customers page "Repeat" filter (same rule as repeat_customers above).
+  // One page by user_id: the ids after `after`, at most `limit` (walks orders_user_id_idx).
+  async getRepeatCustomerIds({ warehouseId = null, after = 0, limit }) {
+    const Model = await this.getModel();
+    const rows = await Model.sequelize.query(
+      `SELECT user_id FROM orders WHERE ${placedOrders(warehouseId)} AND user_id > :after
+       GROUP BY user_id HAVING COUNT(*) > 1 ORDER BY user_id LIMIT :limit`,
+      { replacements: { warehouseId, after, limit }, type: Model.sequelize.QueryTypes.SELECT }
+    );
+    return rows.map((row) => Number(row.user_id));
+  }
+
+  // Timed from the waiting payment, not the order: a retried order starts a new payment and a new window.
   async getExpiredPendingPayments(expiryTime) {
     return await this.findAll({
       status: "PENDING_PAYMENT",
-      payment_status: "PENDING",
-      created_at: { [Op.lt]: expiryTime }
+      payment_status: "PENDING"
+    }, {
+      include: [{ association: "payments", where: { status: "PENDING", created_at: { [Op.lt]: expiryTime } }, required: true }]
     });
   }
 

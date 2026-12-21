@@ -2,6 +2,8 @@ import slugMaker from "../../utils/slugMaker.js";
 import ProductRepository from "../repository/product.repository.js";
 import { generateSku } from "../../utils/helper.js";
 import AppError from "../../utils/AppError.js";
+import productImageRepository from "../repository/productImage.repository.js";
+import { removeHostedImage } from "../../utils/imageStorage.js";
 class ProductServices {
 
 
@@ -172,7 +174,9 @@ class ProductServices {
         if(!productExists){
             throw new AppError("Product not found", 404);
         }
-        const product = await ProductRepository.deleteProduct(id);
+        const images = await productImageRepository.findAll({ product_id: id }, { attributes: ["image_url"] });
+        const product = await ProductRepository.deleteProduct(id); // its images go with it (ON DELETE CASCADE)
+        for (const image of images) await removeHostedImage(image.image_url);
         return product;
        }catch(error){
            if (error instanceof AppError) throw error;

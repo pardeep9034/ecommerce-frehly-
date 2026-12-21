@@ -18,11 +18,6 @@ const ProductApi = {
         const response = await api.get("/product", { params: { page, limit, status, ...filters } });
         return response.data;
     },
-    // Home page strips: storefront rules (ACTIVE products with their ACTIVE variants).
-    async getProductsByType(type, page = 1, limit = 10) {
-        const response = await api.get(`/product?page=${page}&limit=${limit}&storefront=true`);
-        return response.data;
-    },
     // storefront: 404 unless the product is ACTIVE with an ACTIVE variant; only those variants come back.
     async getProductById(id, { storefront } = {}) {
         const response = await api.get(`/product/${id}`, { params: { storefront: storefront || undefined } });
@@ -39,6 +34,12 @@ const ProductApi = {
     },
     async deleteProduct(id) {
         const response = await api.delete(`/product/${id}`);
+        return response.data;
+    },
+    // Products Import CSV, parsed in the browser: rows = [{ slug, name, ..., sku, ... }] (strings, max 2000).
+    // Answers { productsCreated, productsUpdated, variantsCreated, variantsUpdated, failedRows, errors: [{ row, slug, sku, message }] }.
+    async importProducts(rows) {
+        const response = await api.post("/product/import", { rows });
         return response.data;
     }
     

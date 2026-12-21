@@ -4,9 +4,12 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import useWarehouse from "@/hooks/use-warehouse";
 import { useSelectedWarehouse } from "@/hooks/use-selected-warehouse";
 
-// Dropdown to switch the active warehouse (same Select as the Products filters). No "All" option on purpose —
-// see use-selected-warehouse.js.
-export const WarehouseSelect = ({ className = "" }) => {
+const ALL = "all";
+
+// Dropdown to switch the active warehouse (same Select as the Products filters). No "All" option by default: the
+// orders pages need one store (see use-selected-warehouse.js). A page that can show every store (the Dashboard) passes
+// `all` + `onAllChange` and keeps that choice to itself, so the shared selection is never cleared.
+export const WarehouseSelect = ({ className = "", all = false, onAllChange }) => {
   const { warehouseId, setWarehouseId, locked } = useSelectedWarehouse();
   const { warehouses } = useWarehouse(1, 100);
 
@@ -21,13 +24,20 @@ export const WarehouseSelect = ({ className = "" }) => {
   }
 
   return (
-    <Select value={warehouseId} onValueChange={setWarehouseId}>
+    <Select
+      value={all ? ALL : warehouseId}
+      onValueChange={(value) => {
+        onAllChange?.(value === ALL);
+        if (value !== ALL) setWarehouseId(value);
+      }}
+    >
       <SelectTrigger className={`min-w-37.5 py-2.5 ${className}`} aria-label="Warehouse">
         <SelectValue placeholder="Select warehouse">
-          {warehouses.find((warehouse) => String(warehouse.id) === warehouseId)?.name}
+          {all ? "All warehouses" : warehouses.find((warehouse) => String(warehouse.id) === warehouseId)?.name}
         </SelectValue>
       </SelectTrigger>
       <SelectContent>
+        {onAllChange && <SelectItem value={ALL}>All warehouses</SelectItem>}
         {warehouses.map((warehouse) => (
           <SelectItem key={warehouse.id} value={String(warehouse.id)}>
             {warehouse.name}

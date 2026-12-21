@@ -1,7 +1,17 @@
 import productImageService from "./productImage.service.js";
 import ResponseUtil from "../../utils/response.js";
+import { saveImage } from "../../utils/imageStorage.js";
 
 class ProductImageController {
+
+    async uploadImage(req, res, next) {
+        try {
+            const url = await saveImage(req.file.buffer);
+            return ResponseUtil.success(res, { url }, "Image uploaded successfully", 201);
+        } catch (error) {
+            next(error);
+        }
+    }
 
     async getImagesByProductId(req, res, next) {
         try {

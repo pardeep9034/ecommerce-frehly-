@@ -19,6 +19,7 @@ import StockModal from "@/components/dashboard/StockModal";
 import ProductAttributeModal from "@/components/dashboard/ProductAttributeModal";
 import ConfirmationModal from "@/components/common/ConfirmationModal";
 import TableSkeleton from "@/components/dashboard/TableSkeleton";
+import ImageUploadButton from "@/components/dashboard/ImageUploadButton";
 import SearchableSelector from "@/components/common/SearchableSelector";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -251,13 +252,27 @@ const ProductDetail = () => {
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => toast("Preview isn't wired up yet")}
-                  className="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
-                >
-                  Preview in app
-                </button>
+                {/* The storefront 404s for anything not ACTIVE, so only a live product can be previewed. */}
+                {product.status === "ACTIVE" ? (
+                  <a
+                    href={`/products/${productId}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+                  >
+                    Preview in app
+                  </a>
+                ) : (
+                  <span title="Only active products show in the app">
+                    <button
+                      type="button"
+                      disabled
+                      className="inline-flex cursor-not-allowed items-center gap-2 rounded-lg border border-border bg-white px-4 py-2 text-sm font-medium text-muted-foreground opacity-60"
+                    >
+                      Preview in app
+                    </button>
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={saveDetails}
@@ -511,10 +526,12 @@ const ProductDetail = () => {
               <button type="submit" className="text-xs font-medium text-primary hover:underline">
                 Add image
               </button>
+              <span className="text-[10px] text-muted-foreground">or</span>
+              <ImageUploadButton onUploaded={(url) => addImage.mutate({ image_url: url, is_primary: images.length === 0 })} />
             </form>
           </div>
           <p className="text-xs text-muted-foreground">
-            Images are added by URL, not file upload — see ADMIN_PANEL_REDESIGN.md. The first image shown is the primary one.
+            Paste an image URL or upload a JPEG, PNG or WebP (up to 5 MB; stored as WebP, at most 1200 px). The first image shown is the primary one.
           </p>
         </div>
       )}

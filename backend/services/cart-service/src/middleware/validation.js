@@ -8,6 +8,14 @@ const schemas = {
     quantity: joi.number().integer().positive().required(),
   }),
 
+  // the signed-out bag; one line per variant is not required, the service adds duplicates up
+  mergeCart: joi.object({
+    items: joi.array().max(50).required().items(joi.object({
+      variant_id: joi.number().integer().positive().required(),
+      quantity: joi.number().integer().min(1).max(10).required(),
+    })),
+  }),
+
 
 }
 

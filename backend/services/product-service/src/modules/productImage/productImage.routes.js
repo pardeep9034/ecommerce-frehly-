@@ -2,8 +2,24 @@ import express from "express";
 import productImageController from "./productImage.controller.js";
 import { superAdminOnly } from "../../middleware/auth.js";
 import validate from "../../middleware/validate.js";
+import uploadImage from "../../middleware/upload.js";
+import { IMAGE_DIR } from "../../utils/imageStorage.js";
 
 const router = express.Router();
+
+/* ---- uploaded files (product images, brand logos) ---- */
+// Public, through the gateway's /product-image route. Names are random and never reused, so a year's immutable cache
+// is safe. serve-static refuses paths outside IMAGE_DIR; an unknown name falls through to the 404 handler.
+// cross-origin: helmet's default same-origin CORP would stop the shop (another origin) from showing them.
+router.use("/files", express.static(IMAGE_DIR, {
+    index: false,
+    maxAge: "1y",
+    immutable: true,
+    setHeaders: (res) => res.set("Cross-Origin-Resource-Policy", "cross-origin"),
+}));
+
+// Upload one image (JPEG/PNG/WebP, 5 MB); returns { url } to put in image_url or a brand's logo_url.
+router.post("/upload", superAdminOnly, uploadImage, productImageController.uploadImage);
 
 /* ---- GET ---- */
 // Get all images for a product

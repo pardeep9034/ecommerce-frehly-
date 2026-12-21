@@ -55,10 +55,13 @@ class UserAddressService {
   }
 
   async deleteAddress(userId, addressId) {
-    const deleted = await UserAddressRepository.deleteByIdAndUserId(addressId, userId);
+    const address = await this.getAddressById(userId, addressId);
+    await UserAddressRepository.deleteByIdAndUserId(addressId, userId);
 
-    if (!deleted) {
-      throw new AppError("Address not found", 404);
+    // Checkout preselects the default, so deleting it hands the role to the newest address left.
+    if (address.is_default) {
+      const [next] = await this.getUserAddresses(userId);
+      if (next) await UserAddressRepository.updateByIdAndUserId(next.id, userId, { is_default: true });
     }
 
     return true;

@@ -4,6 +4,8 @@ import UserSessionRepository from "../repository/userSession.repository.js";
 import AuditRepository from "../repository/audit.repository.js";
 import initializeModels from "../../models/index.js";
 import AppError from "../../utils/AppError.js";
+import logger from "../../utils/Logger.js";
+import { env } from "../../config/env.js";
 import { STAFF_ROLES } from "../../constants/roles.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -12,10 +14,36 @@ const STATUSES = { active: true, blocked: false };
 const fullName = (user) => [user.first_name, user.last_name].filter(Boolean).join(" ").trim() || null;
 const addressLine = (address) => [address.address_line_1, address.address_line_2, address.city].filter(Boolean).join(", ");
 
+// Customers with 2+ orders live in order-service; asked with the caller's own token, so a store manager gets their store's.
+// Read page by page (order-service pages by id), so no single response grows with the customer base.
+// ponytail: every page is still read and sent as one id IN list; past ~100k repeat customers, keep an order count on the
+// customer row instead.
+export const repeatCustomerIds = async (authorization, pageSize = 5000) => {
+  const ids = [];
+  let after = 0;
+  try {
+    while (after !== null) {
+      const response = await fetch(`${env.API_GATEWAY_URL}/orders/admin/repeat-customers?after=${after}&limit=${pageSize}`, { headers: { authorization } });
+      if (!response.ok) {
+        logger.warn(`Repeat customers not loaded: HTTP ${response.status}`);
+        break;
+      }
+      const { user_ids, next_after } = (await response.json()).data;
+      ids.push(...user_ids);
+      // Missing (an order-service without paging) means "that was all", never "ask again".
+      after = next_after ?? null;
+    }
+    if (after === null) return ids;
+  } catch (error) {
+    logger.warn(`Repeat customers not loaded: ${error.message}`);
+  }
+  throw new AppError("Couldn't load order data for the Repeat filter. Try again in a moment.", 502);
+};
+
 class AdminUserService {
   // Customers for the admin Customers page: search + status + "joined in last N days" + pagination.
   // Order count / spend live in order-service (GET /orders/admin/customer-stats), not here.
-  async listCustomers(query = {}) {
+  async listCustomers(query = {}, authorization) {
     const page = Math.max(Number.parseInt(query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(Number.parseInt(query.limit, 10) || 10, 1), 100);
 
@@ -40,9 +68,10 @@ class AdminUserService {
     }
 
     const search = String(query.search ?? "").trim() || undefined;
+    const repeatIds = query.repeat ? await repeatCustomerIds(authorization) : undefined;
 
     const [{ count, rows }, counts] = await Promise.all([
-      userRepository.findCustomers({ id: userId, search, isActive, joinedSince, limit, offset: (page - 1) * limit }),
+      userRepository.findCustomers({ id: userId, ids: repeatIds, search, isActive, joinedSince, limit, offset: (page - 1) * limit }),
       userRepository.getCustomerCounts(new Date(Date.now() - 7 * DAY_MS))
     ]);
 

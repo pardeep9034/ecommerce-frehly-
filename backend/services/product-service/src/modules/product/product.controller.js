@@ -1,5 +1,6 @@
 import ProductServices from "./product.service.js";
 import ResponseUtil from "../../utils/response.js";
+import { importProducts } from "./productImport.service.js";
 class ProductController  {
  
   async checkProductAndVarientExists(req,res){
@@ -91,6 +92,15 @@ next(error)
     
   }
   
+  async importProducts(req, res, next) {
+    try {
+      const result = await importProducts(req.body.rows);
+      return ResponseUtil.success(res, result, "Import finished", 200);
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async updateProduct(req, res,next) {
     try{
       const result = await ProductServices.updateProduct(req.params.id, req.body);

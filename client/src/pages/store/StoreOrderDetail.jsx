@@ -16,6 +16,7 @@ import {
   useStoreAssignment,
   useCancelReturned,
 } from "../../hooks/use-store";
+import { notify } from "@/lib/notify";
 
 const HANDED = ["PICKED_UP", "OUT_FOR_DELIVERY"];
 const STEPS = ["Picked", "Confirmed", "Packed", "Rider", "Handed"];
@@ -202,7 +203,7 @@ const PickFooter = ({ order }) => {
         Mark every item, then finalize. All picked → <strong>packing</strong>. Some missing → customer is asked first.
       </p>
       {error && <p className="text-xs font-semibold text-[#B42318]">{error.response?.data?.message || "Couldn't finalize."}</p>}
-      <button type="button" disabled={left > 0 || isPending} onClick={() => finalize(order.id)} className={BTN.primary}>
+      <button type="button" disabled={left > 0 || isPending} onClick={() => finalize(order.id, { onSuccess: notify.refundNotSent })} className={BTN.primary}>
         {left > 0 ? `Mark every item to continue (${left} left)` : anyMissing ? "Finalize · ask customer" : "Finalize · start packing"}
       </button>
     </>

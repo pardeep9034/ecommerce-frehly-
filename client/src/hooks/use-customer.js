@@ -8,7 +8,7 @@ const EMPTY = [];
 // Two requests, merged here by user id. Order figures are null until they arrive.
 const useCustomers = (page, limit, filters = {}) => {
   const listQuery = useQuery({
-    queryKey: ["customers", page, limit, filters.search, filters.status, filters.joined_days, filters.id],
+    queryKey: ["customers", page, limit, filters.search, filters.status, filters.joined_days, filters.repeat, filters.id],
     queryFn: () => customerApi.getCustomers(page, limit, filters),
     placeholderData: (previousData) => previousData,
   });

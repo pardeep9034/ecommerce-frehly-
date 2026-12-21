@@ -1,7 +1,7 @@
 import api from "./axiosInstance";
 
 const customerApi = {
-  // filters: { search, status: "active" | "blocked", joined_days, id } — empty values are dropped by axios
+  // filters: { search, status: "active" | "blocked", joined_days, repeat, id } — empty values are dropped by axios
   async getCustomers(page, limit, filters = {}) {
     const response = await api.get("/auth/admin/users", { params: { page, limit, ...filters } });
     return response.data;

@@ -150,6 +150,11 @@ export default (sequelize) => {
       foreignKey: "order_id",
       as: "returns"
     });
+
+    Order.hasMany(models.OrderRefund, {
+      foreignKey: "order_id",
+      as: "refunds"
+    });
   };
 
   return Order;

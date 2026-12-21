@@ -1,7 +1,5 @@
 import CartRepository from "../repository/cart.repository.js";
 import CartItemRepository from "../repository/cartItem.repository.js";
-import { publisher } from "../../messaging/index.js";
-import cartEvents from "../../messaging/events/cart.event.js";
 import initializeModels from "../../models/index.js";
 import axios from "axios";
 import { env } from "../../config/env.js";
@@ -9,7 +7,7 @@ import AppError from "../../utils/AppError.js";
 import cartRepository from "../repository/cart.repository.js";
 import cartItemRepository from "../repository/cartItem.repository.js";
 import logger from "../../utils/Logger.js";
-import { assertOnSale, availableStock } from "./cartRules.js";
+import { assertOnSale, availableStock, MAX_QUANTITY } from "./cartRules.js";
 // import inventoryController from "../../../../inventory-service/src/modules/nventory/inventory.controller.js";
 
 class addToCartService {
@@ -170,7 +168,7 @@ class addToCartService {
     }
 
     // max quantity validation
-    if (finalQuantity > 10) {
+    if (finalQuantity > MAX_QUANTITY) {
       throw new AppError("max quantity limit exceeded", 400);
     }
 
@@ -206,7 +204,7 @@ class addToCartService {
     }
 
     // max quantity validation
-    if (data.quantity > 10) {
+    if (data.quantity > MAX_QUANTITY) {
       throw new AppError("max quantity limit exceeded", 400);
     }
 
@@ -231,9 +229,10 @@ class addToCartService {
     };
   }
 
-  async getCart(cartId) {
+  // someone else's cart id answers 404, same as a missing one
+  async getCart(cartId, userId) {
     const cart = await CartRepository.findOne({
-      where: { id: cartId },
+      where: { id: cartId, user_id: userId },
       include: [{ association: "items" }],
     });
     if (!cart) {
@@ -242,8 +241,9 @@ class addToCartService {
     return cart;
   }
 
-  async removeCartItem(cartItemId) {
-    const cartItem = await CartItemRepository.getCartItem(cartItemId);
+  async removeCartItem(userId, cartItemId) {
+    const cart = await cartRepository.getCartByUserId(userId);
+    const cartItem = cart && await CartItemRepository.findOne({ where: { id: cartItemId, cart_id: cart.id } });
     if (!cartItem) {
       throw new AppError("Cart item not found", 404);
     }
@@ -260,8 +260,9 @@ class addToCartService {
 
   const cart = await cartRepository.getCartByUserId(userId);
 
+  // no cart yet is an empty cart; the row is made on the first add
   if (!cart) {
-    throw new AppError("Cart not found", 404);
+    return { id: null, user_id: userId, items: [] };
   }
 
   // Convert Sequelize instance → plain JS object
@@ -342,7 +343,8 @@ class addToCartService {
         Number(variant.price) *
         Number(item.quantity),
 
-      available: true,
+      // switched off in the catalog since it was added; checkout refuses it (409)
+      available: variant.on_sale === true,
     };
   });
 
@@ -387,12 +389,15 @@ class addToCartService {
     if (cartItem.quantity + 1 > availableStock(vaiantInventory.data)) {
       throw new AppError("inventory not available", 400);
     }
+    if (cartItem.quantity + 1 > MAX_QUANTITY) {
+      throw new AppError("max quantity limit exceeded", 400);
+    }
     cartItem.quantity += 1;
     await cartItem.save();
 
     return cartItem;
   }
-  async decreaseQuantity(userId, cartItemId,warehouseId) {
+  async decreaseQuantity(userId, cartItemId) {
     const cart = await cartRepository.getCartByUserId(userId);
 
     if (!cart) {
@@ -410,185 +415,71 @@ class addToCartService {
 
     cartItem.quantity -= 1;
     if (cartItem.quantity == 0) {
-      await this.removeCartItem(cartItem.id);
+      await cartItem.destroy();
     } else {
       await cartItem.save();
     }
     return cartItem;
   }
 
-  async mergeCarts(userId, guestCart, warehouseId) {
-    logger.debug("merge carts", { userId, guestCart, warehouseId });
-    if (!guestCart || guestCart.length === 0) {
-      return;
-    }
-    let userCart = await this.cartByUserId(userId);
-    // userCart=await userCart.toJSON();
-    if (!userCart) {
-      await this.createCart({ user_id: userId });
-    }
-    userCart = await this.cartByUserId(userId);
-    const dbCartItems = userCart.items;
-
-    logger.debug(`Cart instance: ${userCart.constructor.name}`);
-
-    for (const item of dbCartItems) {
-      logger.debug("dbCartItem", {
-        constructor: item.constructor.name,
-        hasSave: typeof item.save,
-        isSequelizeInstance: !!item.dataValues,
-      });
-    }
-    //Build a lookup map
-    const dbCartMap = new Map();
-
-    for (const item of dbCartItems) {
-      dbCartMap.set(Number(item.variant_id), item);
-    }
-    const itemsToUpdate = [];
-    const itemsToInsert = [];
-    const validUpdates = [];
-    const validInserts = [];
-    const removedItems = [];
-
-    for (const item of guestCart) {
-      const existing = dbCartMap.get(Number(item.variant_id));
-      if (existing) {
-        logger.debug("existing.quantity", { value: existing.quantity, type: typeof existing.quantity });
-        logger.debug("item.quantity", { value: item.quantity, type: typeof item.quantity });
-        existing.quantity += item.quantity;
-        itemsToUpdate.push(existing);
-      } else {
-        itemsToInsert.push(item);
-      }
+  // Adds the bag a customer filled while signed out to their cart. Each line ends at most MAX_QUANTITY and at most
+  // what the store can sell, and never below what the cart already held. A pack that isn't on sale, or that this
+  // store doesn't have, is skipped. Returns the merged cart plus the skipped variant ids.
+  async mergeCarts(userId, guestItems, warehouseId) {
+    if (!guestItems?.length) {
+      return { ...(await this.cartByUserId(userId)), skipped: [] };
     }
 
-    const variantIds = [
-      ...new Set([
-        ...itemsToUpdate.map((i) => i.variant_id),
-        ...itemsToInsert.map((i) => i.variant_id),
-      ]),
-    ];
-
-    const variantsResponse = await fetch(
-      `${env.API_GATEWAY_URL}/product-variant/variants/validate`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          variantIds,
-        }),
-      },
-    );
-
-    if (!variantsResponse.ok) {
-      throw new AppError("Failed to validate variants");
+    const wanted = new Map();
+    for (const { variant_id, quantity } of guestItems) {
+      const variantId = Number(variant_id);
+      wanted.set(variantId, (wanted.get(variantId) || 0) + Number(quantity));
     }
+    const variantIds = [...wanted.keys()];
 
-    const response = await variantsResponse.json();
-    const variants = response.data;
-    const variantMap = new Map(variants.map((v) => [Number(v.id), v]));
+    // validate answers only the sellable variants; inventory/validate only the ones this store carries
+    const [sellableResponse, inventoryResponse] = await Promise.all([
+      axios.post(`${env.API_GATEWAY_URL}/product-variant/variants/validate`, { variantIds }),
+      axios.post(`${env.API_GATEWAY_URL}/inventory/validate`, { variantIds }, {
+        headers: { "x-warehouse-id": warehouseId },
+      }),
+    ]).catch(() => {
+      throw new AppError("Couldn't check the items in your bag", 502);
+    });
+    const onSale = new Set(sellableResponse.data.data.map((variant) => Number(variant.id)));
+    const stock = new Map(inventoryResponse.data.data.map((row) => [Number(row.variant_id), availableStock(row)]));
 
-    const inventoryResponse = await fetch(
-      `${env.API_GATEWAY_URL}/inventory/validate`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-warehouse-id": warehouseId,
-        },
-        body: JSON.stringify({
-          variantIds,
-        }),
-      },
-    );
-    const inventory = await inventoryResponse.json();
-    const inventoryData = inventory.data;
-    const inventoryMap = new Map(
-      inventoryData.map((i) => [Number(i.variant_id), i]),
-    );
-    logger.debug("mergeCarts variants/inventory", { variants, inventoryData });
-    for (const item of itemsToUpdate) {
-      const variant = variantMap.get(item.variant_id);
+    const cart = await this.getOrCreateCart(userId);
+    const lines = new Map((cart.items || []).map((item) => [Number(item.variant_id), item]));
+    const skipped = [];
 
-      if (!variant) {
-        removedItems.push(item);
-        continue;
-      }
-
-      const inventory = inventoryMap.get(item.variant_id);
-
-      if (!inventory) {
-        removedItems.push(item);
-        continue;
-      }
-      const availableStock = inventory.current_stock - inventory.reserved_stock;
-      if (availableStock <= 0) {
-        removedItems.push(item);
-        continue;
-      }
-      item.quantity = Math.min(item.quantity, availableStock);
-      item.cart_id = userCart.id;
-
-      validUpdates.push(item);
-    }
-
-    for (const item of itemsToInsert) {
-      const variant = variantMap.get(item.variant_id);
-
-      if (!variant) {
-        removedItems.push(item);
-        continue;
-      }
-
-      const inventory = inventoryMap.get(item.variant_id);
-
-      if (!inventory) {
-        removedItems.push(item);
-        continue;
-      }
-
-      const availableStock = inventory.current_stock - inventory.reserved_stock;
-      if (availableStock <= 0) {
-        removedItems.push(item);
-        continue;
-      }
-      item.quantity = Math.min(item.quantity, availableStock);
-      item.cart_id = userCart.id;
-      validInserts.push(item);
-    }
-    logger.debug("mergeCarts result", { itemsToUpdate, itemsToInsert, validUpdates, validInserts, removedItems });
-
-    const database = await initializeModels();
-    const sequelize = database.sequelize;
+    // ponytail: two merges at the same moment can both insert a line for one variant; a unique
+    // (cart_id, variant_id) index on cart_items would stop that (add() has the same gap)
+    const { sequelize } = await initializeModels();
     await sequelize.transaction(async (transaction) => {
-      await Promise.all(validUpdates.map((item) => item.save({ transaction })));
-
-      await CartItemRepository.bulkInsert(validInserts, {
-        transaction,
-      });
-
-      await CartItemRepository.destroy({
-        where: {
-          id: removedItems.map((i) => i.id),
-        },
-        transaction,
-      });
+      for (const [variantId, quantity] of wanted) {
+        const available = stock.get(variantId) ?? 0;
+        if (!onSale.has(variantId) || available <= 0) {
+          skipped.push(variantId);
+          continue;
+        }
+        const line = lines.get(variantId);
+        const have = line?.quantity || 0;
+        const next = Math.max(have, Math.min(have + quantity, MAX_QUANTITY, available));
+        if (!line) {
+          await CartItemRepository.add({ cart_id: cart.id, variant_id: variantId, quantity: next }, { transaction });
+        } else if (next !== have) {
+          await CartItemRepository.updateQuantity(line.id, next, { transaction });
+        }
+      }
     });
 
-    if (removedItems.length > 0) {
-      //publish event
-      await publisher.publish(cartEvents.CART_ITEM_REMOVED, {
-        cartItems: removedItems,
-      });
-    }
+    return { ...(await this.cartByUserId(userId)), skipped };
   }
 
+  // after an order (order.created) and from Clear Bag
   async clearCart(userId) {
-    const cartModel = await this.cartByUserId(userId);
-    const cart = await cartModel.toJSON();
+    const cart = await cartRepository.getCartByUserId(userId);
     if (cart) {
       await CartItemRepository.destroy({
         where: {

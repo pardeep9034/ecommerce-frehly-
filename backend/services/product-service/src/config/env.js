@@ -46,7 +46,16 @@ const envSchema = Joi.object({
 
     API_GATEWAY_URL: Joi.string()
         .uri()
-        .default("http://localhost:4000")
+        .default("http://localhost:4000"),
+
+    // Uploaded product and brand images (a Docker volume) and the public address they are served under.
+    // In production set IMAGE_PUBLIC_URL to the public gateway (or CDN) origin + /product-image/files.
+    IMAGE_DIR: Joi.string()
+        .default("data/images"),
+
+    IMAGE_PUBLIC_URL: Joi.string()
+        .uri()
+        .default("http://127.0.0.1:4000/product-image/files")
 }).unknown(true);
 
 const { error, value } = envSchema.validate(process.env);

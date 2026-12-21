@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
+import ImageUploadButton from "@/components/dashboard/ImageUploadButton";
 
 const brandSchema = z.object({
   name: z.string().min(1, "Enter a brand name"),
@@ -104,9 +105,12 @@ const BrandModal = ({ brand, onCancel, onSave }) => {
                       {initials(name) || "?"}
                     </span>
                   )}
-                  <FormControl>
-                    <Input placeholder="Logo URL" {...field} />
-                  </FormControl>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <FormControl>
+                      <Input placeholder="Paste logo URL" {...field} />
+                    </FormControl>
+                    <ImageUploadButton onUploaded={(url) => form.setValue("logo_url", url, { shouldDirty: true })} />
+                  </div>
                 </div>
                 <FormMessage />
               </FormItem>

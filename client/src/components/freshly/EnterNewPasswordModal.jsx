@@ -2,7 +2,8 @@ import React, { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { resetPassword } from "@/apis/authApi";
 
-const EnterNewPasswordModal = ({ open, onClose }) => {
+// onDone runs only after the new password is saved (onClose also runs on cancel).
+const EnterNewPasswordModal = ({ open, onClose, onDone }) => {
 
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -19,6 +20,7 @@ const EnterNewPasswordModal = ({ open, onClose }) => {
 
     onSuccess: () => {
       onClose();
+      onDone?.();
     },
 
     onError: (err) => {

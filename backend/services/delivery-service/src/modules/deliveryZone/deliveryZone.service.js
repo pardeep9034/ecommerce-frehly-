@@ -29,6 +29,7 @@ class DeliveryZoneService {
       city: zone.city,
       delivery_fee: Number(zone.delivery_fee),
       minimum_order_amount: Number(zone.minimum_order_amount),
+      free_delivery_above: zone.free_delivery_above == null ? null : Number(zone.free_delivery_above),
       estimated_delivery_time: zone.estimated_delivery_time,
     };
   }

@@ -1,13 +1,16 @@
+import { useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { ArrowLeft, FileText, RotateCcw } from "lucide-react";
-import { useOrderDetail } from "@/hooks/use-order";
+import { useOrderDetail, useRetryRefund } from "@/hooks/use-order";
 import { useCustomerStats } from "@/hooks/use-customer";
 import { StatusBadge, PaymentStatusBadge } from "@/components/dashboard/OrderTable";
 import OrderFulfillmentTab from "@/components/dashboard/OrderFulfillmentTab";
 import DeliveryAssignmentTab from "@/components/dashboard/DeliveryAssignmentTab";
-import { toast } from "@/components/ui/sonner";
 import useWarehouse from "@/hooks/use-warehouse";
 import { useOrderAssignment } from "@/hooks/use-delivery";
+import ReassignRiderDialog from "@/components/dashboard/ReassignRiderDialog";
+import GoodwillRefundDialog from "@/components/dashboard/GoodwillRefundDialog";
+import { getToken, getTokenRole } from "@/lib/tokenStorage";
 
 // Statuses before a delivery partner is chosen: no assignment to look up yet.
 const BEFORE_ASSIGNMENT = ["PENDING_PAYMENT", "PLACED", "CONFIRMED", "AWAITING_CUSTOMER_CONFIRMATION", "READY_FOR_ASSIGNMENT"];
@@ -35,8 +38,13 @@ const AdminOrderDetail = () => {
   const navigate = useNavigate();
   const { warehouses } = useWarehouse(1, 100);
   const { order, isLoading, isError } = useOrderDetail(orderId);
+  const retryRefund = useRetryRefund(orderId);
   const customerStats = useCustomerStats(order?.user_id);
   const { assignment } = useOrderAssignment(orderId, !!order && !BEFORE_ASSIGNMENT.includes(order.status));
+  const [reassignOpen, setReassignOpen] = useState(false);
+  const [refundOpen, setRefundOpen] = useState(false);
+  // After pickup the rider has the goods, so a change is a handover, not this.
+  const canChangeRider = order?.status === "ASSIGNED" && assignment?.kind === "DELIVERY" && assignment?.status === "ACTIVE";
 
   if (isLoading) {
     return (
@@ -71,6 +79,21 @@ const AdminOrderDetail = () => {
 
   const address = order.address;
   const refundedAmount = Number(order.refunded_amount || 0);
+  // Goodwill refunds: the server checks the same rules (order.service goodwillRefund).
+  const refundLeft = Math.round((Number(order.total_amount) - refundedAmount) * 100) / 100;
+  const delivered = order.status === "DELIVERED";
+  const canRefund = ["ADMIN", "SUPER_ADMIN"].includes(getTokenRole(getToken()));
+  const refundBlock = !canRefund
+    ? "Only admins can issue refunds"
+    : !delivered
+      ? "Refunds open once the order is delivered"
+      : order.collected_method === "CASH" || order.latest_payment?.payment_method === "COD"
+        ? "Paid in cash — refund outside the system"
+        : (order.returns || []).some((row) => row.status !== "REJECTED")
+          ? "This order has a return — refund it through the return"
+          : refundLeft <= 0
+            ? "Nothing left to refund"
+            : null;
   const statusHistory = [...(order.statusHistory || [])].sort(
     (a, b) => new Date(a.created_at) - new Date(b.created_at)
   );
@@ -101,22 +124,38 @@ const AdminOrderDetail = () => {
           </div>
 
           <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => toast("Invoice generation isn't wired up yet")}
-              className="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
-            >
-              <FileText className="h-4 w-4" />
-              Invoice
-            </button>
-            <button
-              type="button"
-              onClick={() => toast("Manual refunds aren't wired up yet")}
-              className="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
-            >
-              <RotateCcw className="h-4 w-4" />
-              Issue refund
-            </button>
+            {delivered ? (
+              <Link
+                to={`/admin/orders/${order.id}/receipt`}
+                className="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <FileText className="h-4 w-4" />
+                Order summary
+              </Link>
+            ) : (
+              <span title="Available once the order is delivered">
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2 text-sm font-medium text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <FileText className="h-4 w-4" />
+                  Order summary
+                </button>
+              </span>
+            )}
+            {/* A disabled button gets no hover, so the wrapper carries the reason. */}
+            <span title={refundBlock ?? undefined}>
+              <button
+                type="button"
+                disabled={!!refundBlock}
+                onClick={() => setRefundOpen(true)}
+                className="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Issue refund
+              </button>
+            </span>
           </div>
         </div>
 
@@ -141,6 +180,48 @@ const AdminOrderDetail = () => {
               <PaymentRow label="Total" value={`₹${Number(order.total_amount).toFixed(2)}`} bold />
             </div>
           </div>
+
+          {order.refunds?.length > 0 && (
+            <div className="rounded-xl border border-border bg-white p-5 shadow-card sm:p-6">
+              <h2 className="font-display text-base font-semibold text-foreground">Refunds</h2>
+              <ul className="mt-2 divide-y divide-border">
+                {order.refunds.map((row) => (
+                  <li key={row.id} className="py-2 text-sm">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="font-medium text-foreground">{row.reason_label}</span>
+                      <span className="font-semibold text-foreground">₹{Number(row.amount).toFixed(2)}</span>
+                    </div>
+                    {row.note && <p className="mt-0.5 text-xs text-muted-foreground">{row.note}</p>}
+                    <p className="mt-0.5 text-xs text-muted-foreground">{formatDateTime(row.created_at)}</p>
+                    {/* The gateway refused it: the customer is still owed this. */}
+                    {row.status === "FAILED" && (
+                      <div className="mt-1 flex flex-wrap items-center gap-3">
+                        <span className="text-xs font-semibold text-destructive">Not sent: the payment gateway refused it</span>
+                        {canRefund && (
+                          <button
+                            type="button"
+                            disabled={retryRefund.isPending}
+                            onClick={() => retryRefund.mutate(row.id)}
+                            className="text-xs font-semibold text-primary hover:underline disabled:opacity-60"
+                          >
+                            {retryRefund.isPending ? "Sending..." : "Retry refund"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {retryRefund.isError && (
+                <p role="alert" className="mt-2 text-xs text-destructive">
+                  {retryRefund.error?.response?.data?.message || "Could not send the refund"}
+                </p>
+              )}
+            </div>
+          )}
+          {refundOpen && (
+            <GoodwillRefundDialog orderId={orderId} orderLabel={order.order_number} max={refundLeft} onClose={() => setRefundOpen(false)} />
+          )}
 
           <div className="rounded-xl border border-border bg-white p-5 shadow-card sm:p-6">
             <div className="flex items-center justify-between gap-3">
@@ -183,9 +264,16 @@ const AdminOrderDetail = () => {
                 label="Rider"
                 value={
                   assignment?.partner ? (
-                    <Link to={`/admin/delivery-partners/${assignment.partner.id}`} className="text-primary hover:underline">
-                      {assignment.partner.name}
-                    </Link>
+                    <span className="flex items-center gap-3">
+                      <Link to={`/admin/delivery-partners/${assignment.partner.id}`} className="text-primary hover:underline">
+                        {assignment.partner.name}
+                      </Link>
+                      {canChangeRider && (
+                        <button type="button" onClick={() => setReassignOpen(true)} className="text-xs font-semibold text-primary hover:underline">
+                          Change
+                        </button>
+                      )}
+                    </span>
                   ) : (
                     "Not assigned"
                   )
@@ -195,6 +283,15 @@ const AdminOrderDetail = () => {
           </div>
 
           <DeliveryAssignmentTab order={order} />
+          {reassignOpen && (
+            <ReassignRiderDialog
+              assignmentId={assignment.assignment_id}
+              warehouseId={order.warehouse_id}
+              currentPartnerId={assignment.partner.id}
+              orderLabel={order.order_number}
+              onClose={() => setReassignOpen(false)}
+            />
+          )}
 
           <div className="rounded-xl border border-border bg-white p-5 shadow-card sm:p-6">
             <h2 className="font-display text-base font-semibold text-foreground">Status history</h2>

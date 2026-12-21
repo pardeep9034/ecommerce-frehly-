@@ -2,7 +2,8 @@ import { BrowserRouter as Router, Navigate, Outlet, Routes, Route, useLocation }
 import PublicLayout from "./components/freshly/PublicLayout";
 import "./styles/app.css";
 import { lazy, Suspense, useEffect } from "react";
-import { loginSuccess, logout } from "./redux/authSlice";
+import { loginSuccess } from "./redux/authSlice";
+import { loadServerCart } from "@/hooks/use-addToCart";
 import { useDispatch } from "react-redux";
 import { getToken, getTokenRole } from "@/lib/tokenStorage";
 import usePartnerApplication from "@/hooks/use-partnerApplication";
@@ -26,6 +27,7 @@ const PromotionItems = lazy(() => import("./pages/dashboard/PromotionItems"));
 const AssignPromotions = lazy(() => import("./pages/dashboard/AssignPromotions"));
 const MyOrders = lazy(() => import("./pages/freshly/MyOrders"));
 const OrderDetail = lazy(() => import("./pages/freshly/OrderDetail"));
+const OrderReceipt = lazy(() => import("./pages/freshly/OrderReceipt"));
 const ShopProductDetail = lazy(() => import("./pages/freshly/ShopProductDetail"));
 const About = lazy(() => import("./pages/freshly/About"));
 const Profile = lazy(() => import("./pages/freshly/Profile"));
@@ -115,14 +117,12 @@ function App() {
   const dispatch = useDispatch();
   useEffect(() => {
     const token = getToken();
+    // A staff token is left alone (not a shopper; their dashboard session stays). With no token there is nothing to
+    // clear: the cart kept in this browser is the guest bag (cartSlice already dropped old server lines).
     if (token && getTokenRole(token) === "CUSTOMER") {
       dispatch(loginSuccess({ token }));
-    } else if (!token) {
-      // No token at all: clear any stale auth state. A staff token IS present
-      // but isn't a customer session — leave it in localStorage untouched so
-      // an admin/super-admin browsing the storefront doesn't get signed out
-      // of their dashboard session; just don't mark them as a logged-in shopper.
-      dispatch(logout());
+      // the server cart may have changed on another device since this browser saved it
+      loadServerCart(dispatch).catch(() => {});
     }
   }, [dispatch]);
 
@@ -132,6 +132,12 @@ function App() {
       <Routes>
         <Route path="/admin/login" element={<AdminLogin />} />
         <Route path="/store/login" element={<StoreLogin />} />
+        {/* Order summary: no site chrome, so it prints as is. The API limits a customer to their own orders. */}
+        <Route path="/orders/:orderId/receipt" element={<OrderReceipt />} />
+        <Route
+          path="/admin/orders/:orderId/receipt"
+          element={hasAdminAccess() ? <OrderReceipt /> : <Navigate to="/admin/login" replace />}
+        />
 
         {/* PUBLIC ROUTES */}
         <Route element={<PublicLayout />}>

@@ -6,7 +6,7 @@ import { getCurrentPoint } from "@/lib/geolocation";
 import { notify } from "@/lib/notify";
 
 // `prefill` seeds a new address (e.g. { postal_code } from the location picker); `onSaved` gets the saved address.
-const AddressFormModal = ({ isOpen, onClose, initialData, userId, prefill, onSaved }) => {
+const AddressFormModal = ({ isOpen, onClose, initialData, prefill, onSaved }) => {
   const queryClient = useQueryClient();
   const [locating, setLocating] = useState(false);
   const [formData, setFormData] = useState({
@@ -73,7 +73,7 @@ const AddressFormModal = ({ isOpen, onClose, initialData, userId, prefill, onSav
         ? updateAddress(initialData.id, data)
         : createAddress( data ),
     onSuccess: (saved) => {
-      queryClient.invalidateQueries(["addresses", userId]);
+      queryClient.invalidateQueries({ queryKey: ["addresses"] });
       onSaved?.(saved);
       onClose();
     },

@@ -16,7 +16,9 @@ class CartRepository extends BaseRepository {
         exclude: ["created_at", "updated_at"]
       }
             }
-        ]});
+        ],
+        // oldest line first, so lines don't swap places on screen after a change
+        order: [["items", "id", "ASC"]]});
     }
 
     async createCart(data) {

@@ -68,6 +68,17 @@ export const useOrderAssignment = (orderId, enabled) => {
   return { assignment: data ?? null, isLoading };
 };
 
+// The customer's rider card. Keyed by the order's status, so a new step (a handover, a return pickup) reads it again.
+export const useMyRider = (orderId, status, enabled) => {
+  const { data } = useQuery({
+    queryKey: ["my-rider", orderId, status],
+    queryFn: () => DeliveryApi.fetchMyRider(orderId),
+    enabled,
+  });
+
+  return data ?? null;
+};
+
 export const useDeliverySlots = (enabled) => {
   const { data, isLoading } = useQuery({
     queryKey: ["delivery-slots"],
@@ -100,6 +111,17 @@ export const useAssignDelivery = (orderId) => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["order-detail", orderId] });
       queryClient.invalidateQueries({ queryKey: ["order-assignment", orderId] });
+    },
+  });
+};
+
+export const useReassignRider = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ assignmentId, ...payload }) => DeliveryApi.reassignRider(assignmentId, payload),
+    onSuccess: () => {
+      for (const key of ["order-assignment", "order-detail", "partner-work", "store-riders"]) queryClient.invalidateQueries({ queryKey: [key] });
     },
   });
 };

@@ -21,7 +21,6 @@ const authSlice = createSlice({
       state.token = null;
       state.isAuthenticated = false;
       clearToken();
-      localStorage.removeItem("cart");
     },
     setUser: (state, action) => {
       state.user = action.payload;

@@ -7,10 +7,10 @@ export const invalidateProductLists = (queryClient) =>
   ["products", "admin-products", "admin-product-count", "product"].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
 
 // storefront: the shop's list (ACTIVE products with their ACTIVE variants); admin callers leave it off.
-const useProduct = ({page = 1, limit = 10,type,catId,search,status,id,storefront} = {}) => {
+const useProduct = ({page = 1, limit = 10,catId,search,status,id,storefront} = {}) => {
   const queryClient = useQueryClient();
-  // Callers asking for one product (id), a type list or a category's products never read the list/selection queries below.
-  const wantsList = !type && !id && !catId;
+  // Callers asking for one product (id) or a category's products never read the list/selection queries below.
+  const wantsList = !id && !catId;
 
   // GET - fetch all products with pagination
   const {
@@ -79,13 +79,6 @@ error:searchedProductError
     mutationFn: (id) => ProductApi.deleteProduct(id),
     onSuccess: () => invalidateProductLists(queryClient),
   });
-  //product by promotion type
-  const productsByType = useQuery({
-    queryKey: ["products-by-type", type, page, limit],
-    queryFn: () => ProductApi.getProductsByType(type, page, limit),
-    enabled: !!type,
-  });
-
   return {
     catProducts,
     catProductsIsLoading,
@@ -105,8 +98,23 @@ error:searchedProductError
     createProduct: createMutation,
     updateProduct: updateMutation,
     deleteProduct: deleteMutation,
-    productsByType,
   };
+};
+
+const NO_PRODUCTS = [];
+
+// The shop's list (and the home strips): ACTIVE products with their ACTIVE variants, newest first, matching the
+// search (product, category or brand name) and category on the server. Price, discount and stock filters, sort and
+// paging run on this list in the browser: stock lives in inventory-service.
+// ponytail: one response caps at 200; when one search or category regularly passes that, move the filters server-side.
+export const useStorefrontProducts = ({ search, categoryId, enabled = true } = {}) => {
+  const query = useQuery({
+    queryKey: ["products", "storefront", search || null, categoryId || null],
+    queryFn: () =>
+      ProductApi.getAllProducts(1, 200, undefined, { storefront: true, search: search || undefined, category_id: categoryId || undefined }),
+    enabled,
+  });
+  return { products: query.data?.data?.products || NO_PRODUCTS, isLoading: query.isLoading, error: query.error };
 };
 
 // GET /product filters (status, category_id, brand_id, search) and paginates on the server.

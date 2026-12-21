@@ -170,6 +170,14 @@ const schema={
     }),
     deleteProductImageSchema:joi.object({
         id:joi.number().required()
+    }),
+    // Products Import: the CSV parsed in the browser, one object per row (= one variant), every cell a string.
+    // An unknown column is refused here, so a typo in the header can't be silently ignored.
+    importProductsSchema:joi.object({
+        rows:joi.array().min(1).max(2000).required().items(joi.object(Object.fromEntries([
+            "slug","name","short_description","description","category","brand","product_type","is_organic","is_featured","sort_order",
+            "sku","barcode","quantity","unit","price","mrp","variant_status","variant_sort_order"
+        ].map((column)=>[column,joi.string().allow("")]))))
     })
 
 }
@@ -185,4 +193,5 @@ const validate = (schemaName) => {
     };
 };
 
+export { schema };
 export default validate;

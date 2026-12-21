@@ -88,6 +88,19 @@ next(error)
     }
   }
 
+  async getMyRider(req, res, next) {
+    try {
+      const orderId = Number(req.params.orderId);
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        return ResponseUtil.error(res, "Invalid order ID", 400);
+      }
+      const result = await HandleOrderService.getMyRider(orderId, req.headers.authorization);
+      return ResponseUtil.success(res, result, "rider fetched");
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async listReturnsDue(req, res, next) {
     try {
       const result = await HandleOrderService.listReturnsDue(req.user);

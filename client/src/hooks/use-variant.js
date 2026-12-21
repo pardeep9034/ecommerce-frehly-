@@ -63,4 +63,15 @@ const useVariant = ({productId,variantIds=[],page=1,limit=100}) => {
   };
 };
 
+// Order items keep no picture, so it is read from the catalog: variant id -> current image (missing = none).
+export const useVariantImages = (items = []) => {
+  const variantIds = [...new Set(items.map((item) => Number(item.variant_id)))].sort((a, b) => a - b);
+  const { data } = useQuery({
+    queryKey: ["variantInfo", variantIds],
+    queryFn: () => VariantApi.variantsInfo(variantIds),
+    enabled: variantIds.length > 0,
+  });
+  return new Map((data?.data || []).filter((v) => v.image).map((v) => [Number(v.id), v.image]));
+};
+
 export default useVariant;

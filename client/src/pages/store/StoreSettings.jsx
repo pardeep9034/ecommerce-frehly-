@@ -19,7 +19,36 @@ const TABS = [
   { value: "account", label: "My account" },
   { value: "store", label: "Store status & hours" },
   { value: "location", label: "Location" },
+  { value: "delivery", label: "Delivery fee" },
 ];
+
+const rupees = (value) => `₹${Number(value ?? 0).toFixed(2)}`;
+
+// Read only: the fee rules belong to the delivery zone (every store in it), so only the super admin changes them.
+const DeliveryFeeCard = ({ zone }) => {
+  if (!zone) return <p className="text-sm text-muted-foreground">Your store isn't in a delivery zone yet. Ask the super admin to set one.</p>;
+  const rows = [
+    ["Delivery fee", rupees(zone.delivery_fee)],
+    ["Minimum order", rupees(zone.minimum_order_amount)],
+    ["Free delivery above", zone.free_delivery_above != null ? rupees(zone.free_delivery_above) : "Never (always charged)"],
+  ];
+  return (
+    <section className={`${CARD} flex flex-col gap-4 p-5`}>
+      <div>
+        <h2 className="text-lg">{zone.name}</h2>
+        <p className="text-xs text-muted-foreground">Set by the super admin for every store in this zone.</p>
+      </div>
+      <dl className="flex flex-col divide-y divide-border">
+        {rows.map(([label, value]) => (
+          <div key={label} className="flex items-center justify-between py-2.5 text-sm">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="font-medium text-foreground">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+};
 
 const PASSWORD_FIELDS = [
   { key: "current", label: "Current password", autoComplete: "current-password" },
@@ -84,6 +113,8 @@ const StoreSettings = () => {
             <p className="text-sm text-muted-foreground">Couldn't load your store.</p>
           ) : tab === "store" ? (
             <WarehouseSettingsForm warehouse={warehouse} access={access} />
+          ) : tab === "delivery" ? (
+            <DeliveryFeeCard zone={zones.find((zone) => String(zone.id) === String(warehouse.zone_id))} />
           ) : (
             <WarehouseLocationForm warehouse={warehouse} access={access} zones={zones} idPrefix="store" />
           )}

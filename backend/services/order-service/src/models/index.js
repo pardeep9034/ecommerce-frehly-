@@ -6,6 +6,7 @@ import OrderAddressModel from "./OrderAddress.model.js";
 import OrderStatusHistoryModel from "./OrderStatusHistory.model.js";
 import PaymentModel from "./Payment.model.js";
 import OrderReturnModel from "./OrderReturn.model.js";
+import OrderRefundModel from "./OrderRefund.model.js";
 import logger from "../utils/Logger.js";
 
 let sequelize;
@@ -24,7 +25,8 @@ async function initializeModels() {
         OrderAddress: OrderAddressModel(sequelize),
         OrderStatusHistory: OrderStatusHistoryModel(sequelize),
         Payment: PaymentModel(sequelize),
-        OrderReturn: OrderReturnModel(sequelize)
+        OrderReturn: OrderReturnModel(sequelize),
+        OrderRefund: OrderRefundModel(sequelize)
       };
 
       Object.keys(db).forEach((modelName) => {

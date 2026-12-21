@@ -13,6 +13,7 @@ const PAGE_SIZE = 10;
 const FILTERS = {
   All: {},
   "New this week": { joined_days: 7 },
+  Repeat: { repeat: 1 },
   Blocked: { status: "blocked" },
 };
 

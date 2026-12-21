@@ -49,6 +49,11 @@ export default (sequelize) => {
         type: DataTypes.DECIMAL(10, 2),
         defaultValue: 0
       },
+      // items at or above this ship free; null = never free
+      free_delivery_above: {
+        type: DataTypes.DECIMAL(10, 2),
+        allowNull: true
+      },
       estimated_delivery_time: {
         type: DataTypes.INTEGER
       },

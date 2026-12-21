@@ -9,7 +9,7 @@ import {
   LayoutGrid,
   X,
 } from "lucide-react";
-import useProduct from "@/hooks/use-product";
+import { useStorefrontProducts } from "@/hooks/use-product";
 import useCategory from "@/hooks/use-category";
 import useVariant from "@/hooks/use-variant";
 import { useStoreStock, applyStoreStock } from "@/hooks/use-inventory";
@@ -38,43 +38,44 @@ const toggle = (list, value) =>
 // Design B: one layout, rearranged at lg (1024 px). Below lg the filter panel
 // is a bottom sheet; from lg it is the left sidebar.
 const Shop = () => {
-  // The navbar search sends ?q=.
+  // The navbar search sends ?q=, home's category tiles ?category=<name>; both are filtered on the server.
   const [searchParams, setSearchParams] = useSearchParams();
-  const searchTerm = searchParams.get("q") ?? "";
-  const [currentPage, setCurrentPage] = useState(1);
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchTerm]);
+  const searchTerm = (searchParams.get("q") ?? "").trim();
+  const categoryName = searchParams.get("category") ?? "";
+  const setCategory = (name) =>
+    setSearchParams((params) => {
+      const next = new URLSearchParams(params);
+      if (name) next.set("category", name);
+      else next.delete("category");
+      return next;
+    });
 
-  const [cats, setCats] = useState(EMPTY);
+  const [currentPage, setCurrentPage] = useState(1);
   const [prices, setPrices] = useState(EMPTY);
   const [discounts, setDiscounts] = useState(EMPTY);
   const [inStockOnly, setInStockOnly] = useState(false);
   const [sortBy, setSortBy] = useState("popular");
   const [isFilterOpen, setIsFilterOpen] = useState(false);
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, categoryName, prices, discounts, inStockOnly, sortBy]);
 
   const pageSize = 12;
 
+  const { categories: categoriesData } = useCategory();
+  const categoriesList = categoriesData?.data?.categories || categoriesData?.categories || EMPTY;
+  // An unknown ?category= shows everything; wait for the names before asking, so the list isn't fetched twice.
+  const category = categoriesList.find((c) => c.name === categoryName);
+  const waitingForCategories = Boolean(categoryName) && !categoriesData;
   const {
-    products: productsData,
+    products: productsList,
     isLoading: productListLoading,
     error: productsError,
-  } = useProduct({ page: currentPage, limit: pageSize, storefront: true });
-  const { categories: categoriesData } = useCategory();
-
-  const productsList = productsData?.data?.products || productsData?.products || EMPTY;
-  const pagination = productsData?.data?.pagination || productsData?.pagination || {};
-  const categoriesList = categoriesData?.data?.categories || categoriesData?.categories || EMPTY;
-console.log("Products List:", productsList);
-
-  const searched = useMemo(() => {
-    const term = searchTerm.toLowerCase();
-    return productsList.filter((product) => (product.name || "").toLowerCase().includes(term));
-  }, [productsList, searchTerm]);
+  } = useStorefrontProducts({ search: searchTerm, categoryId: category?.id, enabled: !waitingForCategories });
 
   const variantIds = useMemo(
-    () => [...new Set(searched.flatMap((product) => (product.variants || []).map((v) => v.id)))],
-    [searched]
+    () => [...new Set(productsList.flatMap((product) => (product.variants || []).map((v) => v.id)))],
+    [productsList]
   );
   const { variantInfo } = useVariant({ variantIds });
   const variantInfoMap = useMemo(
@@ -83,13 +84,13 @@ console.log("Products List:", productsList);
   );
   const { stock, isLoading: stockLoading } = useStoreStock(variantIds);
   // Skeleton until the store's stock is in, so cards never flash "in stock" first.
-  const productsLoading = productListLoading || stockLoading;
+  const productsLoading = waitingForCategories || productListLoading || stockLoading;
 
   // Variants merged with price info and the store's stock, plus the values the filters read.
   // Every ACTIVE product stays: no active pack, or none in stock at this store, shows as Out of stock.
   const merged = useMemo(
     () =>
-      searched
+      productsList
         .map((product) => {
           const variants = applyStoreStock(
             (product.variants || []).map((variant) => {
@@ -104,22 +105,19 @@ console.log("Products List:", productsList);
           const mrp = Number(first.mrp || product.oldPrice || 0);
           return {
             product: { ...product, variants },
-            category: product.Category?.name || product.category?.name || product.category || "",
             price,
             discount: price !== null && mrp > price ? Math.round(((mrp - price) / mrp) * 100) : 0,
             inStock: variants.some((v) => v.in_stock),
           };
         }),
-    [searched, variantInfoMap, stock]
+    [productsList, variantInfoMap, stock]
   );
 
-  // ponytail: filters run on the current page of 12 only; pass them to the
-  // product API when the catalogue outgrows one page per category.
+  // Price, discount and stock filters and the sort run here, on the whole list for this search and category.
   const minDiscount = discounts.length ? Math.min(...discounts) : 0;
   const shown = useMemo(() => {
     const result = merged.filter(
       (row) =>
-        (!cats.length || cats.includes(row.category)) &&
         (!prices.length || (row.price !== null && PRICE_RANGES.some((r) => prices.includes(r.id) && r.test(row.price)))) &&
         row.discount >= minDiscount &&
         (!inStockOnly || row.inStock)
@@ -132,20 +130,21 @@ console.log("Products List:", productsList);
     if (by) result.sort(by);
     // Out-of-stock items go last (sort is stable).
     return result.sort((a, b) => b.inStock - a.inStock);
-  }, [merged, cats, prices, minDiscount, inStockOnly, sortBy]);
+  }, [merged, prices, minDiscount, inStockOnly, sortBy]);
 
   const cartItems = useSelector((state) => state.cart.items);
   const cartTotal = cartItems.reduce((sum, item) => sum + Number(item.price || 0) * item.quantity, 0);
 
-  const activeCount = cats.length + prices.length + discounts.length + (inStockOnly ? 1 : 0);
+  const activeCount = (category ? 1 : 0) + prices.length + discounts.length + (inStockOnly ? 1 : 0);
   const clearAll = () => {
-    setCats(EMPTY);
+    setCategory("");
     setPrices(EMPTY);
     setDiscounts(EMPTY);
     setInStockOnly(false);
   };
 
-  const totalPages = pagination.totalPages || 1;
+  const totalPages = Math.max(1, Math.ceil(shown.length / pageSize));
+  const pageRows = shown.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const handlePageChange = (page) => {
     if (page >= 1 && page <= totalPages) {
       setCurrentPage(page);
@@ -178,13 +177,13 @@ console.log("Products List:", productsList);
 
   const groups = [
     {
+      // One category at a time (it's a server filter), so no counts: the other categories aren't in the list.
       title: "Category",
       options: categoriesList.map((c) => ({
         key: c.name,
         label: c.name,
-        count: merged.filter((row) => row.category === c.name).length,
-        checked: cats.includes(c.name),
-        onChange: () => setCats(toggle(cats, c.name)),
+        checked: category?.name === c.name,
+        onChange: () => setCategory(category?.name === c.name ? "" : c.name),
       })),
     },
     {
@@ -221,7 +220,7 @@ console.log("Products List:", productsList);
     },
   ];
 
-  const title = cats.length === 1 ? cats[0] : "All products";
+  const title = category?.name ?? "All products";
 
   return (
     <div className={cartItems.length ? "pb-20 lg:pb-10" : "pb-6 lg:pb-10"}>
@@ -230,14 +229,11 @@ console.log("Products List:", productsList);
         <div className="border-b border-border bg-white lg:rounded-2xl lg:border">
           <div className="flex gap-3 overflow-x-auto px-4 py-3 lg:gap-5 lg:px-5 lg:py-4">
             {[{ name: "All" }, ...categoriesList].map((c) => {
-              const active = c.name === "All" ? !cats.length : cats.length === 1 && cats[0] === c.name;
+              const active = c.name === "All" ? !category : category?.name === c.name;
               return (
                 <button
                   key={c.name}
-                  onClick={() => {
-                    setCats(c.name === "All" ? EMPTY : [c.name]);
-                    setCurrentPage(1);
-                  }}
+                  onClick={() => setCategory(c.name === "All" ? "" : c.name)}
                   aria-pressed={active}
                   className="flex w-16 shrink-0 flex-col items-center gap-1.5 lg:w-20"
                 >
@@ -308,7 +304,7 @@ console.log("Products List:", productsList);
                         className="h-4 w-4 accent-primary"
                       />
                       <span className="flex-1">{o.label}</span>
-                      <span className="text-xs text-muted-foreground">{o.count}</span>
+                      {o.count !== undefined && <span className="text-xs text-muted-foreground">{o.count}</span>}
                     </label>
                   ))}
                 </fieldset>
@@ -379,7 +375,7 @@ console.log("Products List:", productsList);
               </div>
             ) : shown.length > 0 ? (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2.5 lg:grid-cols-[repeat(auto-fill,minmax(200px,1fr))] lg:gap-4">
-                {shown.map((row) => (
+                {pageRows.map((row) => (
                   <ShopProductCard key={row.product.id} product={row.product} />
                 ))}
               </div>

@@ -1,26 +1,18 @@
 import React, { useState, useMemo } from "react";
 import { Minus, Plus, ShoppingBasket } from "lucide-react";
 import { Link } from "react-router-dom";
-import { useDispatch, useSelector } from "react-redux";
-import { addToCart, removeFromCart, updateQuantity } from "@/redux/cartSlice";
+import { useSelector } from "react-redux";
 import useVariant from "@/hooks/use-variant";
 import { useStoreStock, applyStoreStock } from "@/hooks/use-inventory";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import {
-  useAddToCartMutation,
-  increaseQuantityMutation,
-  decreaseQuantityMutation,
-} from "@/hooks/use-addToCart";
+import { useCart } from "@/hooks/use-addToCart";
 
 const NO_VARIANTS = [];
 
 // Same markup on every screen; only sizes change at lg (design B).
 const ShopProductCard = ({ product }) => {
   const { id, name, price, oldPrice, image } = product.Product || product;
-  const dispatch = useDispatch();
-  const addToCartMutation = useAddToCartMutation();
-  const increaseMutation = increaseQuantityMutation();
-  const decreaseMutation = decreaseQuantityMutation();
+  const cart = useCart();
 
   // Parent (Shop.jsx) may already pass the store's variants annotated with `in_stock`.
   // Otherwise (home strips, related products) the storefront list's ACTIVE variants are
@@ -64,41 +56,18 @@ const ShopProductCard = ({ product }) => {
 
   const handleAddToCart = () => {
     if (isOutOfStock || !selectedVariant?.id) return;
-    addToCartMutation.mutate(
-      { variant_id: selectedVariant.id, quantity: 1 },
-      {
-        onSuccess: (response) => {
-          const added = response?.data?.data;
-          dispatch(
-            addToCart({
-              id: added?.id,
-              cart_id: added?.cart_id,
-              product_id: id,
-              variant_id: selectedVariant.id,
-              product_name: name,
-              image,
-              variant_name: selectedVariant.variant_name,
-              quantity: 1,
-              price: currentPrice,
-            })
-          );
-        },
-      }
-    );
+    cart.add.mutate({
+      product_id: id,
+      variant_id: selectedVariant.id,
+      product_name: name,
+      image,
+      variant_name: selectedVariant.variant_name,
+      quantity: 1,
+      price: currentPrice,
+    });
   };
 
-  // Same steps as CartPage; the server drops the item when it reaches 0.
-  const changeQuantity = (delta) => {
-    const keys = { product_id: cartItem.product_id, variant_id: cartItem.variant_id };
-    if (delta > 0) {
-      dispatch(updateQuantity({ ...keys, quantity: cartItem.quantity + 1 }));
-      increaseMutation.mutate({ cartItemId: cartItem.id });
-    } else {
-      if (cartItem.quantity <= 1) dispatch(removeFromCart(keys));
-      else dispatch(updateQuantity({ ...keys, quantity: cartItem.quantity - 1 }));
-      decreaseMutation.mutate({ cartItemId: cartItem.id });
-    }
-  };
+  const changeQuantity = (delta) => cart.change(cartItem, delta);
 
   return (
     <div className="relative flex h-full flex-col rounded-xl border border-border bg-white p-2.5 lg:rounded-2xl lg:p-3">
@@ -201,7 +170,7 @@ const ShopProductCard = ({ product }) => {
         ) : (
           <button
             onClick={handleAddToCart}
-            disabled={addToCartMutation.isPending || !selectedVariant.id || stockLoading}
+            disabled={cart.add.isPending || !selectedVariant.id || stockLoading}
             className="h-9 w-full rounded-lg border-[1.5px] border-primary bg-primary/10 text-sm font-extrabold text-primary transition-colors hover:bg-primary hover:text-white disabled:opacity-60"
           >
             ADD

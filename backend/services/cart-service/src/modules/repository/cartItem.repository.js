@@ -5,8 +5,8 @@ class CartItemRepository extends BaseRepository {
         super("CartItem");
     }
 
-    async add(data) {
-        return await this.create(data);
+    async add(data, options = {}) {
+        return await this.create(data, options);
     }
 
     async checkCartItem(itemDetail) {
@@ -17,12 +17,8 @@ class CartItemRepository extends BaseRepository {
             }
         });
     }
-    async bulkInsert(cartItems) {
-        return await this.bulkCreate(cartItems);
-    }
-
-    async updateQuantity(cartItemId, quantity) {
-        return await this.update({ quantity: quantity }, { where: { id: cartItemId } });
+    async updateQuantity(cartItemId, quantity, options = {}) {
+        return await this.update({ quantity: quantity }, { where: { id: cartItemId }, ...options });
     }
 
     async delete(cartItemId) {

@@ -1,6 +1,5 @@
 import React, { useState } from "react";
-import { createPortal } from "react-dom";
-import { 
+import {
   ArrowLeft, 
   MapPin, 
   CreditCard, 
@@ -14,17 +13,34 @@ import {
   Download,
   ShoppingCart,
   Undo2,
-  HelpCircle
+  HelpCircle,
+  Phone,
+  RotateCcw
 } from "lucide-react";
 import ReturnForm, { RETURN_TERMS } from "@/components/freshly/ReturnForm";
 import { Link, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { useOrderDetail, useConfirmPartialOrder, useRetryPayment } from "@/hooks/use-order";
+import { useOrderDetail, useConfirmPartialOrder, useRetryPayment, useCancelOrder } from "@/hooks/use-order";
+import { useMyRider } from "@/hooks/use-delivery";
+import { useVariantImages } from "@/hooks/use-variant";
+import { useOrderAgain } from "@/hooks/use-addToCart";
 import { openRazorpayCheckout } from "@/lib/razorpay";
-import { customerStatus } from "@/lib/customerStatus";
+import OrderApi from "@/apis/orderApi";
+import { customerStatus, ORDER_STAGES, orderTime } from "@/lib/customerStatus";
 import { toast } from "@/components/ui/sonner";
 
 const RETRYABLE_STATUSES = ["PENDING_PAYMENT", "PAYMENT_FAILED", "PAYMENT_EXPIRED"];
+// A rider is on the order: assigned, carrying it, or mid-handover.
+const RIDER_STATUSES = ["ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY", "HANDOVER_IN_PROGRESS"];
+const ORDER_AGAIN_STATUSES = ["DELIVERED", "CANCELLED"];
+// payments.status as the customer reads it, and its badge colour.
+const PAYMENT_TEXT = {
+  SUCCESS: ["Paid", "bg-success/10 text-success"],
+  PENDING: ["Pending", "bg-yellow-100 text-yellow-700"],
+  FAILED: ["Failed", "bg-destructive/10 text-destructive"],
+  EXPIRED: ["Timed out", "bg-destructive/10 text-destructive"],
+  REFUNDED: ["Refunded", "bg-success/10 text-success"],
+};
 
 // A returned line's refund, as the customer sees it. NOT_NEEDED: paid at the door, so nothing was taken for it.
 const REFUND_TEXT = {
@@ -41,6 +57,9 @@ const REVIEW_TEXT = {
   REJECTED: "Doesn't comply with our return terms",
 };
 const RETURN_WINDOW_MS = 24 * 60 * 60 * 1000;
+// The customer can cancel until the store finishes picking (order.service CUSTOMER_CANCEL_STATUSES).
+const CANCELLABLE_STATUSES = ["PLACED", "CONFIRMED"];
+const CANCEL_REASONS = ["Ordered by mistake", "Changed my mind", "Delivery is taking too long", "Found a better price", "Other"];
 
 const OrderDetail = () => {
   const { orderId } = useParams();
@@ -48,26 +67,44 @@ const OrderDetail = () => {
   const { order, isLoading, isError } = useOrderDetail(orderId);
   const confirmPartialOrder = useConfirmPartialOrder(orderId);
   const retryPayment = useRetryPayment(orderId);
+  const cancelOrder = useCancelOrder(orderId);
+  const orderAgain = useOrderAgain();
+  const images = useVariantImages(order?.items);
+  // Also while an approved return waits for collection: the rider coming for it shows here too.
+  const rider = useMyRider(orderId, order?.status,
+    RIDER_STATUSES.includes(order?.status) || Boolean(order?.returns?.some((row) => row.status === "APPROVED")));
   // null = closed; otherwise the item to preselect ("" = none).
   const [returnItemId, setReturnItemId] = useState(null);
+  // null = closed; otherwise the picked reason ("" = none yet).
+  const [cancelReason, setCancelReason] = useState(null);
+
+  const handleCancel = () => {
+    cancelOrder.mutate(cancelReason, {
+      onSuccess: () => {
+        setCancelReason(null);
+        toast.success("Order cancelled.");
+      },
+      onError: (error) => toast.error(error?.response?.data?.message || "Unable to cancel, please try again"),
+    });
+  };
 
   const handleRetryPayment = () => {
     retryPayment.mutate({}, {
       onSuccess: (result) => {
         const { payment_session } = result.data;
+        const refresh = () => queryClient.invalidateQueries({ queryKey: ["order-detail", orderId] });
         if (payment_session?.provider_session_id) {
           openRazorpayCheckout({
             paymentSession: payment_session,
-            onDone: () => queryClient.invalidateQueries({ queryKey: ["order-detail", orderId] })
+            onDone: () => OrderApi.verifyPayment(orderId).catch(() => {}).finally(refresh)
           });
+        } else {
+          // the server found the earlier payment had gone through
+          toast.success("Payment received, your order is placed.");
         }
       },
       onError: () => toast.error("Unable to retry payment, please try again"),
     });
-  };
-
-  const handleDownloadInvoice = () => {
-    window.print();
   };
 
   const handleConfirmPartial = (decision) => {
@@ -76,7 +113,7 @@ const OrderDetail = () => {
         toast.success(
           decision === "ACCEPT_PARTIAL"
             ? "Continuing with the available items."
-            : "Order cancelled and refunded."
+            : "Order cancelled."
         );
       },
       onError: () => toast.error("Unable to process your choice, please try again"),
@@ -136,6 +173,18 @@ const OrderDetail = () => {
     .reduce((sum, row) => sum + Number(row.refund_amount || 0), 0);
   const returnBadge = order.status === "DELIVERED" && openReturns.length > 0 &&
     `${returnable.length === 0 ? "Fully returned" : "Partly returned"}${refunded > 0 ? ` · ₹${refunded.toFixed(2)} refunded` : ""}`;
+  // Cash on delivery charges nothing up front, so there is nothing to refund before delivery.
+  const paidOnline = Boolean(order.latest_payment) && order.latest_payment.payment_method !== "COD";
+  const canCancel = CANCELLABLE_STATUSES.includes(order.status);
+  const { stage } = customerStatus(order.status);
+  // Cash on delivery stays PENDING until the rider collects it.
+  const payment = order.latest_payment?.payment_method === "COD" && order.latest_payment.status === "PENDING"
+    ? ["Pay on delivery", "bg-yellow-100 text-yellow-700"]
+    : PAYMENT_TEXT[order.latest_payment?.status] ?? [order.latest_payment?.status, "bg-gray-100 text-gray-700"];
+  // What finalize pays back for the items the store didn't have (refunded_amount stays 0 if that refund failed).
+  const missingTotal = (order.items || [])
+    .filter((item) => item.status === "NOT_AVAILABLE")
+    .reduce((sum, item) => sum + Number(item.line_total || 0), 0);
 
   return (
     <div className="min-h-screen bg-muted py-12">
@@ -149,20 +198,81 @@ const OrderDetail = () => {
             </Link>
             <div>
               <h1 className="text-2xl font-extrabold text-foreground">Order Details</h1>
-              <p className="text-sm text-gray-500">Order ID: {order.id}</p>
+              <p className="text-sm text-gray-500">{order.order_number ?? `Order ${order.id}`}</p>
               {returnBadge && (
                 <span className="mt-1 inline-block rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-bold text-primary">{returnBadge}</span>
               )}
             </div>
           </div>
-          <button 
-            onClick={handleDownloadInvoice}
-            className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-bold text-gray-700 transition-colors hover:bg-gray-50 no-print"
-          >
-            <Download className="h-4 w-4" />
-            Invoice
-          </button>
+          {order.status === "DELIVERED" && (
+            <Link
+              to={`/orders/${order.id}/receipt`}
+              className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-bold text-gray-700 transition-colors hover:bg-gray-50"
+            >
+              <Download className="h-4 w-4" />
+              Order summary
+            </Link>
+          )}
+          {ORDER_AGAIN_STATUSES.includes(order.status) && (
+            <button
+              type="button"
+              disabled={orderAgain.isPending}
+              onClick={() => orderAgain.mutate(order)}
+              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary/90 disabled:opacity-60"
+            >
+              <RotateCcw className="h-4 w-4" />
+              Order again
+            </button>
+          )}
+          {canCancel && cancelReason === null && (
+            <button
+              type="button"
+              onClick={() => setCancelReason("")}
+              className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-bold text-gray-700 transition-colors hover:bg-gray-50"
+            >
+              <XCircle className="h-4 w-4" />
+              Cancel order
+            </button>
+          )}
         </div>
+
+        {canCancel && cancelReason !== null && (
+          <div className="mb-8 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+            <h3 className="font-bold text-gray-900">Cancel this order?</h3>
+            <p className="mt-1 text-sm text-gray-600">
+              {paidOnline
+                ? `₹${(Number(order.total_amount) - Number(order.refunded_amount || 0)).toFixed(2)} goes back to the way you paid. Banks usually take 5–7 working days.`
+                : "You chose cash on delivery, so nothing was charged."}
+            </p>
+            <label htmlFor="cancel-reason" className="mt-4 block text-sm font-semibold text-gray-700">Why are you cancelling?</label>
+            <select
+              id="cancel-reason"
+              value={cancelReason}
+              onChange={(event) => setCancelReason(event.target.value)}
+              className="mt-1 w-full max-w-sm rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="" disabled>Pick a reason</option>
+              {CANCEL_REASONS.map((reason) => <option key={reason} value={reason}>{reason}</option>)}
+            </select>
+            <div className="mt-4 flex flex-wrap gap-3">
+              <button
+                type="button"
+                disabled={!cancelReason || cancelOrder.isPending}
+                onClick={handleCancel}
+                className="rounded-lg bg-destructive px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-destructive/90 disabled:opacity-60"
+              >
+                {cancelOrder.isPending ? "Cancelling..." : "Cancel order"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCancelReason(null)}
+                className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-bold text-gray-700 transition-colors hover:bg-gray-50"
+              >
+                Keep order
+              </button>
+            </div>
+          </div>
+        )}
 
         {RETRYABLE_STATUSES.includes(order.status) && (
           <div className="mb-8 rounded-2xl border border-yellow-200 bg-yellow-50 p-6">
@@ -203,7 +313,12 @@ const OrderDetail = () => {
                 ))}
             </ul>
             <p className="mt-3 text-sm text-gray-600">
-              You'll be refunded ₹{Number(order.refunded_amount || 0).toFixed(2)} for these. Do you want to continue with the remaining items, or cancel the whole order?
+              {!paidOnline
+                ? `You won't pay the ₹${missingTotal.toFixed(2)} for these.`
+                : (order.refunds || []).some((row) => row.status === "FAILED")
+                  ? `₹${missingTotal.toFixed(2)} for these will come back to you; the refund is delayed, we're on it.`
+                  : `₹${missingTotal.toFixed(2)} for these is on its way back to you.`}{" "}
+              Do you want to continue with the remaining items, or cancel the whole order?
             </p>
             <div className="mt-4 flex flex-wrap gap-3">
               <button
@@ -240,6 +355,23 @@ const OrderDetail = () => {
           </div>
         )}
 
+        {rider && (
+          <div className="mb-8 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-gray-400">Your delivery partner</p>
+              <p className="mt-1 font-bold text-gray-900">{rider.name}</p>
+              <p className="text-sm text-gray-600">{rider.phone}</p>
+            </div>
+            <a
+              href={`tel:${rider.phone}`}
+              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary/90"
+            >
+              <Phone className="h-4 w-4" />
+              Call
+            </a>
+          </div>
+        )}
+
         {returns.length > 0 && (
           <div className="mb-8 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
             <h3 className="flex items-center gap-2 font-bold text-gray-900">
@@ -268,6 +400,27 @@ const OrderDetail = () => {
           </div>
         )}
 
+        {/* Refunds outside a return (cancel, unavailable items, goodwill): amount, reason and where it stands. */}
+        {order.refunds?.length > 0 && (
+          <div className="mb-8 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+            <h3 className="flex items-center gap-2 font-bold text-gray-900">
+              <Receipt className="h-5 w-5 text-primary" />
+              Refunds
+            </h3>
+            <ul className="mt-3 space-y-2 text-sm text-gray-700">
+              {order.refunds.map((row, index) => (
+                <li key={index} className="flex flex-wrap justify-between gap-2">
+                  <span>{row.reason_label}</span>
+                  <span className="font-semibold">
+                    ₹{Number(row.amount).toFixed(2)} {row.status === "FAILED" ? "· delayed, we're on it" : "refunded"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-3 text-xs text-gray-500">A refund reaches your account in 5–7 working days, the way you paid.</p>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
 
           {/* Main Content */}
@@ -282,6 +435,19 @@ const OrderDetail = () => {
                 </h3>
               </div>
               <div className="p-8">
+                {/* Where the order is now and what comes next; orders off this path (cancelled, failed) show only the history. */}
+                {stage !== undefined && (
+                  <ol className="mb-8 grid grid-cols-4 gap-2">
+                    {ORDER_STAGES.map((name, index) => (
+                      <li key={name} aria-current={index === stage ? "step" : undefined} className="flex flex-col gap-2">
+                        <span className={`h-1.5 rounded-full ${index <= stage ? "bg-primary" : "bg-gray-200"}`} />
+                        <span className={`text-xs ${index === stage ? "font-extrabold text-primary" : index < stage ? "font-semibold text-gray-700" : "text-gray-400"}`}>
+                          {name}
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
                 <div className="relative">
                   {/* Every history row has already happened, so each is shown done; a stop (failed, cancelled) gets a red X. */}
                   {timeline.map((step, index) => {
@@ -303,7 +469,7 @@ const OrderDetail = () => {
                         <p className={`text-sm font-bold ${stopped ? 'text-destructive' : 'text-gray-900'}`}>
                           {label}
                         </p>
-                        <p className="text-xs text-gray-500">{new Date(step.created_at).toLocaleDateString()}</p>
+                        <p className="text-xs text-gray-500">{orderTime(step.created_at)}</p>
                       </div>
                     </div>
                     );
@@ -323,8 +489,12 @@ const OrderDetail = () => {
               <div className="divide-y divide-gray-100">
                 {order.items.map((item) => (
                   <div key={item.id} className="flex items-center gap-6 p-6">
-                    <div className="h-20 w-20 flex-shrink-0 overflow-hidden rounded-xl border border-gray-100 bg-gray-50">
-                      <img src={item.image} alt={item.product_name} className="h-full w-full object-cover" />
+                    <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-gray-100 bg-gray-50">
+                      {images.get(Number(item.variant_id)) ? (
+                        <img src={images.get(Number(item.variant_id))} alt={item.product_name} className="h-full w-full object-cover" />
+                      ) : (
+                        <Package className="h-8 w-8 text-gray-300" />
+                      )}
                     </div>
                     <div className="flex flex-1 flex-col">
                       <h4 className="font-bold text-gray-900">{item.product_name}</h4>
@@ -405,9 +575,11 @@ const OrderDetail = () => {
                   <span className="text-base font-bold text-gray-900">Total Amount</span>
                   <span className="text-xl font-extrabold text-primary">₹{order.total_amount}</span>
                 </div>
-                <div className="mt-4 rounded-lg bg-success p-3 text-center">
-                  <p className="text-xs font-bold text-yellow-300">You saved ₹{order.discount_amount} on this order!</p>
-                </div>
+                {Number(order.discount_amount) > 0 && (
+                  <div className="mt-4 rounded-lg bg-success p-3 text-center">
+                    <p className="text-xs font-bold text-yellow-300">You saved ₹{order.discount_amount} on this order!</p>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -427,7 +599,8 @@ const OrderDetail = () => {
               </div>
             </div>
 
-            {/* Payment Info */}
+            {/* Payment Info: no payment row yet (an order still being set up) shows nothing. */}
+            {order.latest_payment && (
             <div className="rounded-2xl border border-gray-200 bg-white shadow-sm">
                <div className="border-b border-gray-100 bg-gray-50/50 px-6 py-4">
                 <h3 className="flex items-center gap-2 font-bold text-gray-900">
@@ -438,16 +611,19 @@ const OrderDetail = () => {
               <div className="p-6">
                 <div className="flex items-center justify-between mb-2">
                    <p className="text-sm text-gray-500">Method</p>
-                   <p className="text-sm font-bold text-gray-900">{order.latest_payment.payment_method}</p>
+                   <p className="text-sm font-bold text-gray-900">
+                     {order.latest_payment.payment_method === "COD" ? "Cash on delivery" : order.latest_payment.payment_method}
+                   </p>
                 </div>
                 <div className="flex items-center justify-between">
                    <p className="text-sm text-gray-500">Status</p>
-                   <p className={`text-xs font-bold px-2 py-0.5 rounded-full ${order.latest_payment.status === 'Paid' ? 'bg-success text-success' : 'bg-yellow-100 text-yellow-700'}`}>
-                     {order.latest_payment.status}
+                   <p className={`text-xs font-bold px-2 py-0.5 rounded-full ${payment[1]}`}>
+                     {payment[0]}
                    </p>
                 </div>
               </div>
             </div>
+            )}
 
           </div>
         </div>
@@ -458,120 +634,6 @@ const OrderDetail = () => {
         <ReturnForm orderId={orderId} items={returnable} itemId={returnItemId || undefined} onClose={() => setReturnItemId(null)} />
       )}
 
-      {/* Hidden Printable Invoice Section. A direct child of <body>, so printing can drop everything else with
-          display: none (visibility: hidden kept the page's height and printed blank pages after the invoice). */}
-      {createPortal(
-      <div className="printable-invoice hidden print:block">
-        <style dangerouslySetInnerHTML={{ __html: `
-          @media print {
-            body > *:not(.printable-invoice) { display: none !important; }
-            .printable-invoice {
-              padding: 40px;
-              color: #000;
-              background: #fff;
-            }
-            .no-print { display: none !important; }
-          }
-        `}} />
-        
-        {/* Invoice Header */}
-        <div className="flex justify-between items-start border-b-2 border-primary pb-6 mb-8">
-          <div>
-             <h1 className="text-3xl font-black text-primary uppercase tracking-tighter">Freshly</h1>
-             <p className="text-xs text-gray-500 mt-1 uppercase tracking-widest font-bold">Organic Food Market</p>
-             <div className="mt-4 text-sm">
-                <p className="font-bold">Freshly Retail Pvt. Ltd.</p>
-                <p>GSTIN: 07AAACF1234A1Z5</p>
-                <p>12th Floor, Green Tech Park, Bengaluru-560001</p>
-             </div>
-          </div>
-          <div className="text-right">
-             <h2 className="text-2xl font-bold uppercase text-gray-400">Tax Invoice</h2>
-             <div className="mt-4 text-sm">
-                <p><span className="font-bold">Order ID:</span> {order.id}</p>
-                <p><span className="font-bold">Date:</span> {new Date(order.created_at).toLocaleDateString()}</p>
-                <p><span className="font-bold">Status:</span> {customerStatus(order.status).label}</p>
-             </div>
-          </div>
-        </div>
-
-        {/* Billing & Shipping */}
-        <div className="grid grid-cols-2 gap-12 mb-10 pb-8 border-b border-gray-100">
-          <div>
-             <h3 className="text-xs font-bold uppercase text-primary mb-3">Shipping To</h3>
-             <p className="font-black text-lg">{order.address.full_name}</p>
-             <p className="mt-1 text-gray-700">{order.address.address_line_1}</p>
-             <p className="text-gray-700">{order.address.city}, {order.address.state} - {order.address.postal_code}</p>
-             <p className="mt-2 font-bold">{order.address.phone}</p>
-          </div>
-          <div className="text-right flex flex-col items-end">
-             <h3 className="text-xs font-bold uppercase text-primary mb-3">Payment Information</h3>
-             <p className="font-bold text-gray-900">{new Date(order.created_at).toLocaleDateString().payment_method}</p>
-             <p className={`text-xs font-bold mt-1 px-2 py-0.5 rounded ${order.latest_payment.status === 'Paid' ? 'bg-success text-success' : 'bg-yellow-100 text-yellow-700'}`}>
-                {order.latest_payment.status}
-             </p>
-          </div>
-        </div>
-
-        {/* Item Table */}
-        <table className="w-full mb-10">
-          <thead>
-             <tr className="border-b-2 border-gray-200">
-                <th className="py-3 text-left font-bold uppercase text-xs text-gray-500">Item Description</th>
-                <th className="py-3 text-left font-bold uppercase text-xs text-gray-500">Unit Price</th>
-                <th className="py-3 text-center font-bold uppercase text-xs text-gray-500">Qty</th>
-                <th className="py-3 text-right font-bold uppercase text-xs text-gray-500">Total</th>
-             </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-100 uppercase tracking-tighter font-medium">
-             {order.items.map((item) => (
-               <tr key={item.id}>
-                  <td className="py-5">
-                    <p className="font-bold text-gray-900">{item.product_name}</p>
-                    <p className="text-[10px] text-gray-400 mt-0.5">{item.unit}</p>
-                  </td>
-                  <td className="py-5 font-bold">₹{item.selling_price}</td>
-                  <td className="py-5 text-center font-bold">{Number(item.quantity)}</td>
-                  <td className="py-5 text-right font-bold">₹{item.line_total}</td>
-               </tr>
-             ))}
-          </tbody>
-        </table>
-
-        {/* Summary */}
-        <div className="flex justify-end pt-6 border-t border-gray-200">
-           <div className="w-64 space-y-3">
-              <div className="flex justify-between text-sm">
-                <span className="text-gray-500">Bag Total (MRP)</span>
-                <span className="font-medium">₹{order.subtotal}</span>
-              </div>
-              <div className="flex justify-between text-sm">
-                <span className="text-gray-500">Bag Discount</span>
-                <span className="font-medium text-success">-₹{order.discount_amount}</span>
-              </div>
-              {/* <div className="flex justify-between text-sm">
-                <span className="text-gray-500">GST (Estimated)</span>
-                <span className="font-medium">₹{order.priceBreakdown.gst}</span>
-              </div> */}
-              <div className="flex justify-between text-sm">
-                <span className="text-gray-500">Delivery Charges</span>
-                <span className="font-medium">₹{order.delivery_fee}</span>
-              </div>
-              <div className="flex justify-between pt-4 border-t-2 border-primary">
-                <span className="text-md font-black uppercase text-primary">Grand Total</span>
-                <span className="text-xl font-black text-primary">₹{order.total_amount}</span>
-              </div>
-           </div>
-        </div>
-
-        {/* Footer */}
-        <div className="mt-20 pt-10 border-t border-gray-100 text-center">
-           <p className="text-[10px] font-bold uppercase text-gray-400">THANK YOU FOR SHOPPING ORGANIC!</p>
-           <p className="text-[10px] text-gray-400 mt-1">This is a computer generated invoice and does not require a physical signature.</p>
-        </div>
-      </div>,
-      document.body
-      )}
     </div>
   );
 };

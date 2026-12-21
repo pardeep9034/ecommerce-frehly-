@@ -94,6 +94,9 @@ services:
 
     env_file:
       - ./services/product-service/.env
+    # Uploaded product images and brand logos (public WebP). The path is IMAGE_DIR, which defaults to data/images under /app.
+    volumes:
+      - product_images:/app/data/images
     restart: always
 
   inventory-service:
@@ -178,3 +181,4 @@ volumes:
   rabbitmq_data:
   postgres_data:
   partner_docs:
+  product_images:

@@ -1,5 +1,6 @@
 import productImageRepository from "../repository/productImage.repository.js";
 import AppError from "../../utils/AppError.js";
+import { removeHostedImage } from "../../utils/imageStorage.js";
 
 class ProductImageService {
 
@@ -99,6 +100,7 @@ class ProductImageService {
                 await productImageRepository.unsetPrimaryImages(existing.product_id);
             }
             await productImageRepository.updateById(id, updateData);
+            if (updateData.image_url && updateData.image_url !== existing.image_url) await removeHostedImage(existing.image_url);
             return await productImageRepository.findById(id);
         } catch (error) {
             if (error instanceof AppError) throw error;
@@ -115,7 +117,9 @@ class ProductImageService {
             if (!existing) {
                 throw new AppError("Product image not found", 404);
             }
-            return await productImageRepository.deleteById(id);
+            const deleted = await productImageRepository.deleteById(id);
+            await removeHostedImage(existing.image_url);
+            return deleted;
         } catch (error) {
             if (error instanceof AppError) throw error;
             throw new AppError(error.message, 500);

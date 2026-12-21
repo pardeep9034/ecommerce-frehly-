@@ -77,6 +77,33 @@ export default class RazorpayGateway extends IPaymentGateway {
     };
   }
 
+  // Asks Razorpay whether its order was paid: the answer when no webhook reaches us (localhost, a missed delivery).
+  // An authorized payment is captured here (accounts with manual capture); a payment of another amount is not ours.
+  async getPaidPayment(providerSessionId, amount) {
+    const response = await fetch(`${RAZORPAY_API}/orders/${providerSessionId}/payments`, { headers: this.authHeaders() });
+    const raw = await response.json();
+    if (!response.ok) {
+      throw new AppError(raw?.error?.description || "Razorpay payment lookup failed", 502);
+    }
+
+    const payments = (raw.items || []).filter((payment) => payment.amount === toPaise(amount));
+    let paid = payments.find((payment) => payment.status === "captured");
+    const authorized = payments.find((payment) => payment.status === "authorized");
+    if (!paid && authorized) {
+      const capture = await fetch(`${RAZORPAY_API}/payments/${authorized.id}/capture`, {
+        method: "POST",
+        headers: this.authHeaders(),
+        body: JSON.stringify({ amount: authorized.amount, currency: authorized.currency })
+      });
+      paid = await capture.json();
+      if (!capture.ok) {
+        throw new AppError(paid?.error?.description || "Razorpay capture failed", 502);
+      }
+    }
+
+    return paid ? { paymentId: paid.id, method: paid.method, amount: toRupees(paid.amount) } : null;
+  }
+
   verifyWebhookSignature(rawBody, signatureHeader) {
     if (!signatureHeader) return false;
     const bodyString = Buffer.isBuffer(rawBody) ? rawBody.toString("utf8") : rawBody;

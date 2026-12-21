@@ -97,6 +97,7 @@ const schema={
         radius_km:joi.number().min(0).precision(2).optional(),
         delivery_fee:joi.number().min(0).precision(2).optional(),
         minimum_order_amount:joi.number().min(0).precision(2).optional(),
+        free_delivery_above:joi.number().min(0).precision(2).allow(null).optional(),
         estimated_delivery_time:joi.number().integer().min(0).optional(),
         is_active:joi.boolean().optional()
     }),
@@ -112,6 +113,7 @@ const schema={
         radius_km:joi.number().min(0).precision(2).optional(),
         delivery_fee:joi.number().min(0).precision(2).optional(),
         minimum_order_amount:joi.number().min(0).precision(2).optional(),
+        free_delivery_above:joi.number().min(0).precision(2).allow(null).optional(),
         estimated_delivery_time:joi.number().integer().min(0).optional(),
         is_active:joi.boolean().optional()
     }).min(1),
@@ -191,6 +193,11 @@ const schema={
     }),
     // Partner-to-partner handover, request step. order_id is never sent: it comes from the assignment. lowercase, so the
     // "same partner" check cannot be dodged with an upper-case uuid.
+    // Super admin moves an assigned order that hasn't left the store to another rider.
+    reAssignOrderSchema:joi.object({
+        new_delivery_partner_id:joi.string().uuid().lowercase().required(),
+        reason:joi.string().trim().min(3).max(255).required()
+    }),
     handOverSchema:joi.object({
         new_delivery_partner_id:joi.string().uuid().lowercase().required(),
         reason:joi.string().trim().min(3).max(255).required(),

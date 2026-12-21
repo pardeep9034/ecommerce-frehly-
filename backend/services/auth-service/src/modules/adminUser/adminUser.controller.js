@@ -13,7 +13,7 @@ const handle = (message, run, status = 200) => async (req, res, next) => {
 };
 
 class AdminUserController {
-  listCustomers = handle("Customers fetched successfully", (req) => adminUserService.listCustomers(req.query));
+  listCustomers = handle("Customers fetched successfully", (req) => adminUserService.listCustomers(req.query, req.headers.authorization));
 
   // Customers and staff share this route; the service decides who may touch whom.
   setStatus = handle(

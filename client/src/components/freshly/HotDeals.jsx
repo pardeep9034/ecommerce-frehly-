@@ -1,13 +1,22 @@
 import React from 'react'
 import { Zap, ChevronRight, Loader2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import useProduct from "@/hooks/use-product";
+import { useStorefrontProducts } from "@/hooks/use-product";
 import ShopProductCard from './ShopProductCard';
 
+// A product's best real saving: the biggest (MRP - price) / MRP over its packs on sale; 0 when none is below MRP.
+const bestDiscount = (product) =>
+  Math.max(0, ...(product.variants || []).filter((v) => Number(v.mrp) > Number(v.price)).map((v) => 1 - Number(v.price) / Number(v.mrp)));
+
+// The 4 biggest real discounts; the section hides when nothing is discounted.
 export const HotDeals = () => {
-    const { productsByType } = useProduct({ page: 1, limit: 4, type: "HOT" });
-    const { isLoading } = productsByType;
-    const deals = productsByType?.data?.data?.products ||[];
+    const { products, isLoading } = useStorefrontProducts();
+    const deals = products
+      .map((product) => ({ product, discount: bestDiscount(product) }))
+      .filter((row) => row.discount > 0)
+      .sort((a, b) => b.discount - a.discount)
+      .slice(0, 4)
+      .map((row) => row.product);
 
     if (isLoading) {
         return (
@@ -16,6 +25,8 @@ export const HotDeals = () => {
           </div>
         )
     }
+
+    if (!deals.length) return null;
 
   return (
     <section className="w-full py-6 lg:py-12">

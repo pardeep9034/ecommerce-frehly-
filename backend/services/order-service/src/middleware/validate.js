@@ -28,8 +28,6 @@ const schema = {
     payment_method: Joi.string()
       .valid("COD", "UPI", "CARD", "NET_BANKING", "WALLET")
       .optional(),
-    delivery_fee: Joi.number().min(0).precision(2).default(0),
-    discount_amount: Joi.number().min(0).precision(2).default(0),
     warehouse_id:Joi.number()
   }),
 
@@ -101,6 +99,14 @@ const schema = {
       restock_qty: Joi.number().integer().min(0).required(),
       write_off_qty: Joi.number().integer().min(0).required()
     })).required()
+  }),
+
+  // An admin's goodwill refund on a delivered order (order.service REFUND_REASONS has the labels).
+  goodwillRefund: Joi.object({
+    amount: Joi.number().positive().precision(2).required(),
+    reason: Joi.string().valid("DAMAGED", "WRONG_OR_MISSING", "OTHER").required(),
+    note: Joi.string().trim().max(500).allow(null, "")
+      .when("reason", { is: "OTHER", then: Joi.string().trim().min(3).required() })
   }),
 
   updateOrderItemStatus: Joi.object({

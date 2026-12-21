@@ -25,6 +25,11 @@ const DeliveryApi = {
     const response = await api.get(`/handle-orders/assignments/by-order/${orderId}`);
     return response.data.data;
   },
+  // The customer's own rider: { name, phone } while one is on the order, else null.
+  async fetchMyRider(orderId) {
+    const response = await api.get(`/handle-orders/orders/${orderId}/rider`);
+    return response.data.data;
+  },
   // Staff edit of the partner row: name, vehicle_type, vehicle_number, max_active_orders. The route also takes phone and
   // status, but the login phone lives in auth-service and status goes through suspend / activate, so the page sends neither.
   async updatePartner(partnerId, payload) {
@@ -54,6 +59,11 @@ const DeliveryApi = {
   async assignOrder(payload) {
     const response = await api.post("/handle-orders/assignments/assign", payload);
     return response.data;
+  },
+  // Super admin only, while the order still waits at the store.
+  async reassignRider(assignmentId, payload) {
+    const response = await api.post(`/handle-orders/assignments/${assignmentId}/reassign`, payload);
+    return response.data.data;
   },
 };
 

@@ -1,5 +1,6 @@
 import express from "express";
 import cors from "cors";
+import compression from "compression";
 import dotenv from "dotenv";
 
 import registerProxies from "./src/proxy/proxy.register.js";
@@ -17,6 +18,8 @@ app.use(cors({
 }));
 
 app.use(requestLogger);
+// gzip for every proxied response the browser accepts it for (JSON shrinks ~5-10x); under 1 KB is sent as is.
+app.use(compression());
 registerProxies(app);
 
 

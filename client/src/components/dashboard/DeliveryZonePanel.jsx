@@ -17,6 +17,8 @@ const zoneSchema = z.object({
   radius_km: z.coerce.number().min(0).optional(),
   delivery_fee: z.coerce.number().min(0).default(0),
   minimum_order_amount: z.coerce.number().min(0).default(0),
+  // empty must stay null (never free); coercing "" would give 0, which makes every order free
+  free_delivery_above: z.preprocess((v) => (v === "" || v == null ? null : v), z.coerce.number().min(0).nullable()),
   estimated_delivery_time: z.coerce.number().min(0).optional(),
   is_active: z.boolean().default(true),
 });
@@ -29,6 +31,7 @@ const EMPTY_ZONE = {
   radius_km: "",
   delivery_fee: 0,
   minimum_order_amount: 0,
+  free_delivery_above: "",
   estimated_delivery_time: "",
   is_active: true,
 };
@@ -53,6 +56,7 @@ const DeliveryZonePanel = ({ zone, onCancel, onSave }) => {
             radius_km: zone.radius_km ?? "",
             delivery_fee: zone.delivery_fee ?? 0,
             minimum_order_amount: zone.minimum_order_amount ?? 0,
+            free_delivery_above: zone.free_delivery_above ?? "",
             estimated_delivery_time: zone.estimated_delivery_time ?? "",
             is_active: zone.is_active ?? true,
           }
@@ -175,6 +179,20 @@ const DeliveryZonePanel = ({ zone, onCancel, onSave }) => {
               )}
             />
           </div>
+
+          <FormField
+            control={form.control}
+            name="free_delivery_above"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Free delivery above (₹)</FormLabel>
+                <FormControl>
+                  <Input type="number" step="0.01" min="0" placeholder="Empty = always charge the fee" {...field} value={field.value ?? ""} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
 
           <FormField
             control={form.control}

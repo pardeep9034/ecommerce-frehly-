@@ -13,7 +13,8 @@ const requireStaffOrActivePartner = (req, res, next) =>
 router.post( "/assignments/assign", authenticateToken, requireDispatchRole, validate("assignOrderSchema"), HandleOrderController.assignOrder);
 // A rider sent to a customer to collect their approved returns (then to the store, with the return code).
 router.post("/assignments/assign-pickup", authenticateToken, requireDispatchRole, validate("assignPickupSchema"), HandleOrderController.assignPickup);
-router.post("/assignments/:assignmentId/re-aasign",authenticateToken,requireDispatchRole,validate("reAssignOrderSchema"),HandleOrderController.reAssignOrder)
+// Change the rider of an order still waiting at the store. Super admin only; after pickup it's a handover.
+router.post("/assignments/:assignmentId/reassign",authenticateToken,requireRole([ROLES.SUPER_ADMIN]),uuidParam("assignmentId"),validate("reAssignOrderSchema"),HandleOrderController.reAssignOrder)
 // Handover between partners: request, then the first partner confirms, then the second confirms receipt.
 router.post("/assignments/:assignmentId/handover",authenticateToken,requireStaffOrActivePartner,uuidParam("assignmentId"),validate("handOverSchema"),HandleOrderController.handOver)
 router.post("/partner/handover/:id/confirm-handover",authenticateToken,requireStaffOrActivePartner,uuidParam(),validate("handoverConfirmSchema"),HandleOrderController.confirmHandover )
@@ -28,4 +29,6 @@ router.get("/assignments/by-order/:orderId",authenticateToken,requireDispatchRol
 router.get("/returns-due",authenticateToken,requireDispatchRole,HandleOrderController.listReturnsDue)
 router.post("/assignments/:assignmentId/returned",authenticateToken,requireDispatchRole,uuidParam("assignmentId"),validate("returnReceivedSchema"),HandleOrderController.receiveReturn)
 router.get("/assignments/:assignmentId/door-photo",authenticateToken,requireDispatchRole,uuidParam("assignmentId"),HandleOrderController.getDoorPhoto)
+// The customer's own rider (name and phone) while one is on their order: delivering it, or collecting a return.
+router.get("/orders/:orderId/rider",authenticateToken,requireRole([ROLES.CUSTOMER]),HandleOrderController.getMyRider)
 export default router;

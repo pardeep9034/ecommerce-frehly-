@@ -3,6 +3,7 @@ import ResponseUtil from "../utils/response.js";
 
 import verifyToken from "../utils/verifyToken.js";
 import logger from "../utils/Logger.js";
+import { CART_ROLES } from "../constants/roles.js";
 
 const authenticateToken = async (req, res, next) => {
 
@@ -21,8 +22,8 @@ const authenticateToken = async (req, res, next) => {
                 /* ================= TOKEN VERIFICATION ================= */
                 const decoded = verifyToken(token);
                 if(decoded.role){
-                    if(decoded.role === "ADMIN" || "SUPER_ADMIN"||"OPS_STAFF"||"CUSTOMER"){
-                        req.user=decoded.user_id;
+                    if(CART_ROLES.includes(decoded.role)){
+                        req.user=decoded;
                         next();
                     }
                     else{

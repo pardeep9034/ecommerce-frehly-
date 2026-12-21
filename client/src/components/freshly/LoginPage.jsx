@@ -4,15 +4,16 @@ import '../../styles/loginPage.css';
 import { useMutation } from '@tanstack/react-query';
 import { loginWithPassword } from '@/apis/authApi';
 import { loginSuccess } from '@/redux/authSlice';
-import { useDispatch } from 'react-redux';
-import {setCart} from '@/redux/cartSlice';
+import { useDispatch, useSelector } from 'react-redux';
 import { Link } from 'react-router-dom';
-import { getUserCart } from '@/apis/cartApi';
+import { syncCartAfterLogin } from '@/hooks/use-addToCart';
 
 const LoginPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const dispatch = useDispatch();
+  // the guest bag, merged into the account once signed in
+  const cartItems = useSelector((state) => state.cart.items);
   const [formData, setFormData] = useState({
     phoneNumber: location.state?.phone || '',
     password: ''
@@ -32,16 +33,9 @@ const LoginPage = () => {
     onSuccess: async (data) => {
       localStorage.setItem("token", data.data.accessToken);
       setIsLoggedIn(true);
+      dispatch(loginSuccess({ token: data.data.accessToken }));
+      await syncCartAfterLogin(dispatch, cartItems);
       navigate('/');
-        dispatch(
-      loginSuccess({
-        // user: data.user,
-        token: data.data.accessToken,
-      })
-      
-    );
-      const response = await getUserCart();
-      dispatch(setCart(response.data.items));
 
     },
     onError: (err) => {
@@ -97,11 +91,9 @@ const LoginPage = () => {
     setErrors(newErrors);
 
     if (newErrors.phoneNumber || newErrors.password) return;
-const guest_cart = localStorage.getItem('cart');
     mutate({
       identifier: cleanPhone,
       password: formData.password,
-      guest_cart: guest_cart ? JSON.parse(guest_cart) : []
     });
   };
 

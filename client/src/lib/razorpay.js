@@ -1,8 +1,8 @@
 // Opens Razorpay's Checkout modal in place (no redirect). `onDone` fires
-// after the modal closes for ANY reason — paid, dismissed, or failed —
-// because none of those mean the order is confirmed: the actual
-// confirmation comes later from the backend's signature-verified webhook.
-// This just moves the UI on to where that result will show up.
+// once the modal closes for ANY reason — paid, dismissed, or timed out —
+// because none of those mean the order is confirmed: the caller then asks
+// the backend (POST /orders/:id/payment/verify), which checks with Razorpay
+// itself. A failed attempt keeps the modal open so the customer can try again.
 
 // checkout.js is loaded here instead of in index.html: there it blocked every
 // page for seconds and pulled ~65 Razorpay requests. Only the cart and order
@@ -31,6 +31,15 @@ function openCheckout({ paymentSession, profile, onDone }) {
     return;
   }
 
+  // Close the modal before the order's payment window ends, so nobody pays for stock already given back.
+  const secondsLeft = paymentSession.expires_at
+    ? Math.floor((Date.parse(paymentSession.expires_at) - Date.now()) / 1000) - 30
+    : null;
+  if (secondsLeft !== null && secondsLeft < 60) {
+    onDone();
+    return;
+  }
+
   const razorpay = new window.Razorpay({
     key: import.meta.env.VITE_RAZORPAY_KEY_ID,
     amount: Math.round(paymentSession.amount * 100),
@@ -42,10 +51,10 @@ function openCheckout({ paymentSession, profile, onDone }) {
       email: profile?.email,
       contact: profile?.phone
     },
+    ...(secondsLeft !== null ? { timeout: secondsLeft } : {}),
     handler: onDone,
     modal: { ondismiss: onDone }
   });
 
-  razorpay.on("payment.failed", onDone);
   razorpay.open();
 }

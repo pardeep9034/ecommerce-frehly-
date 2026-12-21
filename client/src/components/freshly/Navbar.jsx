@@ -5,8 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ClipboardList, Home as HomeIcon, LogOut, Search, ShoppingCart, Store, User } from 'lucide-react';
 // The navbar no longer uses these classes, but the login pages still rely on its global .btn / .btn-primary.
 import '../../styles/navbar.css';
-import { logout } from '@/redux/authSlice';
-import { getProfile } from '@/apis/authApi';
+import { getProfile, logoutAndReload } from '@/apis/authApi';
 import { openLocationPicker } from '@/redux/locationSlice';
 import { locationLabel } from '@/hooks/use-deliveryLocation';
 import { getToken } from '@/lib/tokenStorage';
@@ -85,8 +84,6 @@ const CountBadge = ({ count }) =>
   );
 
 const Navbar = () => {
-  const dispatch = useDispatch();
-  const navigate = useNavigate();
   const cartCount = useSelector((state) => state.cart.items.length);
   const { isAuthenticated } = useSelector((state) => state.auth);
 
@@ -96,11 +93,6 @@ const Navbar = () => {
     enabled: Boolean(getToken()),
   });
   const fullName = profile ? `${profile.first_name ?? ''} ${profile.last_name ?? ''}`.trim() : '';
-
-  const handleLogout = () => {
-    dispatch(logout());
-    navigate('/login');
-  };
 
   const desktopLink = ({ isActive }) =>
     `rounded-lg px-3 py-2 text-sm font-bold transition-colors hover:bg-white/15 ${isActive ? 'bg-white/15' : ''}`;
@@ -130,6 +122,7 @@ const Navbar = () => {
           <SearchBar className="order-last basis-full lg:order-0 lg:basis-auto lg:flex-1" />
 
           <nav aria-label="Main" className="hidden items-center gap-1 lg:flex">
+            <NavLink to="/" className={desktopLink}>Home</NavLink>
             <NavLink to="/shop" className={desktopLink}>Shop</NavLink>
             {isAuthenticated && <NavLink to="/orders" className={desktopLink}>Orders</NavLink>}
           </nav>
@@ -171,7 +164,7 @@ const Navbar = () => {
                     <Link to="/orders"><ClipboardList className="h-4 w-4" />My orders</Link>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={handleLogout} className="text-destructive focus:text-destructive">
+                  <DropdownMenuItem onSelect={() => logoutAndReload()} className="text-destructive focus:text-destructive">
                     <LogOut className="h-4 w-4" />Log out
                   </DropdownMenuItem>
                 </DropdownMenuContent>

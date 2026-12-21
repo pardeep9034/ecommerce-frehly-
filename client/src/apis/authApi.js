@@ -1,4 +1,5 @@
 import api from "./axiosInstance";
+import { clearToken } from "@/lib/tokenStorage";
 
 export const login = async (credentials) => {
   try {
@@ -92,6 +93,13 @@ export const forgotPassword = async (phone) => {
 export const logout = async () => {
   const response = await api.post("/auth/logout");
   return response.data;
+};
+// The customer's Log out: ends the server session too (its refresh cookie would otherwise sign the next person on this
+// device back in), then reloads so the cached profile, orders and addresses go with it.
+export const logoutAndReload = async (to = "/") => {
+  await logout().catch(() => {});
+  clearToken();
+  window.location.replace(to);
 };
 export const resetPassword= async (resetData) => {
   try {

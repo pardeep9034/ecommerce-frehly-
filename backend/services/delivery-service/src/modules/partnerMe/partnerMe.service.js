@@ -306,6 +306,7 @@ class PartnerMeService {
     return {
       id: assignment.id,
       order_id: Number(assignment.order_id),
+      warehouse_id: Number(assignment.warehouse_id),
       kind: assignment.kind,
       status: step,
       assignment_status: assignment.status,

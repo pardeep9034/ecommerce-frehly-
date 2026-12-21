@@ -1,7 +1,7 @@
 import BaseRepository from "./baseRepository.js";
 
 
-import { Op } from "sequelize";
+import { Op, literal } from "sequelize";
 
 // What a customer may buy of a product: its ACTIVE variants. A product without one still comes back (variants: [])
 // and the shop shows it as Out of stock (changed 2026-10-29, Task 204; was left out).
@@ -56,7 +56,16 @@ class ProductRepository extends BaseRepository{
         if (storefront) where.status = "ACTIVE";
         if (category_id) where.category_id = category_id;
         if (brand_id) where.brand_id = brand_id;
-        if (search) where.name = { [Op.iLike]: `%${search}%` };
+        if (search) {
+            // Product, category or brand name: "fruits" or a brand finds their products too. Subqueries, not
+            // $category.name$: with limit + the variants include Sequelize moves the where into a subquery without that join.
+            const pattern = (await this.getModel()).sequelize.escape(`%${search}%`);
+            where[Op.or] = [
+                { name: { [Op.iLike]: `%${search}%` } },
+                { category_id: { [Op.in]: literal(`(SELECT id FROM categories WHERE name ILIKE ${pattern})`) } },
+                { brand_id: { [Op.in]: literal(`(SELECT id FROM brands WHERE name ILIKE ${pattern})`) } },
+            ];
+        }
 
         return await this.findAndCountAll(where,{
             include: [

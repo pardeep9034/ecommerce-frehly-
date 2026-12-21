@@ -95,6 +95,11 @@ export default class MockGateway extends IPaymentGateway {
 
   async closeDoorQr() {}
 
+  // Mock checkout is paid by a signed webhook only, never by asking.
+  async getPaidPayment() {
+    return null;
+  }
+
   async refund({ transactionId, amount }) {
     return {
       refundId: `mock_refund_${crypto.randomBytes(8).toString("hex")}`,

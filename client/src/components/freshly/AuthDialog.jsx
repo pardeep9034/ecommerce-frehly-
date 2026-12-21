@@ -6,9 +6,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import OtpPage from "@/components/freshly/OtpPage";
 import { loginWithPassword, signup, registerUser } from "@/apis/authApi";
-import { getUserCart } from "@/apis/cartApi";
 import { loginSuccess } from "@/redux/authSlice";
-import { setCart } from "@/redux/cartSlice";
+import { syncCartAfterLogin } from "@/hooks/use-addToCart";
 import { setToken, clearToken } from "@/lib/tokenStorage";
 
 const INPUT =
@@ -48,7 +47,7 @@ const PasswordInput = ({ value, onChange, autoComplete, placeholder }) => {
 // Log in or sign up without leaving the page (cart checkout). Calls onSignedIn once the customer has an access token.
 const AuthDialog = ({ open, onOpenChange, onSignedIn }) => {
   const dispatch = useDispatch();
-  // the cart on screen; localStorage "cart" is already wiped by the signed-out logout() at app start
+  // the guest bag on screen, merged into the account once signed in
   const cartItems = useSelector((state) => state.cart.items);
   const [tab, setTab] = useState("login");
   const [busy, setBusy] = useState(false);
@@ -77,14 +76,13 @@ const AuthDialog = ({ open, onOpenChange, onSignedIn }) => {
     onOpenChange(next);
   };
 
-  // Same as LoginPage: keep the token, then load the server cart (the guest cart is merged on login).
+  // Same as LoginPage: keep the token, then merge the guest bag and show the server cart.
   const finish = async (identifier, password) => {
-    const data = await loginWithPassword({ identifier, password, guest_cart: cartItems });
+    const data = await loginWithPassword({ identifier, password });
     const token = data.data.accessToken;
     setToken(token);
     dispatch(loginSuccess({ token }));
-    const response = await getUserCart();
-    dispatch(setCart(response.data.items));
+    await syncCartAfterLogin(dispatch, cartItems);
     reset();
     onSignedIn();
   };

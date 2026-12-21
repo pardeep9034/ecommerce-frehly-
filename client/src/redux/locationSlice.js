@@ -2,7 +2,7 @@ import { createSlice } from "@reduxjs/toolkit";
 
 // The customer's delivery location and the warehouse that serves it (from GET /delivery-zones/serviceability):
 // { serviceable, warehouse_id, zone_id, area, city, pincode, estimated_delivery_time, delivery_fee,
-//   minimum_order_amount, lat, lng, address_id, label }. A location nobody serves is kept too, so the banner can say so.
+//   minimum_order_amount, free_delivery_above, lat, lng, address_id, label }. A location nobody serves is kept too, so the banner can say so.
 // axiosInstance sends `warehouse_id` as x-warehouse-id.
 const KEY = "delivery.location";
 

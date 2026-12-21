@@ -76,6 +76,16 @@ export default class IPaymentGateway {
     throw new Error("IPaymentGateway.getDoorQr() must be implemented");
   }
 
+  /**
+   * The captured payment of a checkout session for this amount, or null (the poll fallback for a missed webhook).
+   * @param {string} providerSessionId
+   * @param {number} amount
+   * @returns {Promise<{ paymentId: string, method: string, amount: number }|null>}
+   */
+  async getPaidPayment(providerSessionId, amount) {
+    throw new Error("IPaymentGateway.getPaidPayment() must be implemented");
+  }
+
   /** Stop a door QR taking payments (Retry QR, Switch to cash). Closing an already closed one is not an error. */
   async closeDoorQr(qrId) {
     throw new Error("IPaymentGateway.closeDoorQr() must be implemented");

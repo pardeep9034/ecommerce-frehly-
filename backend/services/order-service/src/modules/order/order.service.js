@@ -47,6 +47,9 @@ const PAYMENT_STATUS = {
   EXPIRED: "EXPIRED"
 };
 
+// How the customer actually paid in the gateway's checkout, as payments.payment_method (others keep what was picked).
+const GATEWAY_METHODS = { upi: "UPI", card: "CARD", netbanking: "NET_BANKING", wallet: "WALLET" };
+
 const ALLOWED_TRANSITIONS = {
   [ORDER_STATUS.PENDING_PAYMENT]: [ORDER_STATUS.PLACED, ORDER_STATUS.PAYMENT_FAILED, ORDER_STATUS.PAYMENT_EXPIRED],
   [ORDER_STATUS.PLACED]: [ORDER_STATUS.CONFIRMED, ORDER_STATUS.READY_FOR_ASSIGNMENT, ORDER_STATUS.AWAITING_CUSTOMER_CONFIRMATION, ORDER_STATUS.CANCELLED],
@@ -98,6 +101,16 @@ const RETURN_STATUS = {
 // A customer can ask for a return until 24 h after delivery; these reasons need their photo.
 const CUSTOMER_RETURN_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PHOTO_REASONS = new Set(["DAMAGED", "BAD_QUALITY", "WRONG_ITEM"]);
+
+// Refund reasons. The first three are an admin's goodwill choices (validate.js goodwillRefund lists them); the last
+// two the system's own. The customer sees the label only.
+const REFUND_REASONS = {
+  DAMAGED: "Damaged / spoiled item",
+  WRONG_OR_MISSING: "Wrong or missing item",
+  OTHER: "Other",
+  CANCELLED: "Order cancelled",
+  ITEMS_UNAVAILABLE: "Items the store didn't have"
+};
 
 // JPEG or PNG by the file's first bytes, else null.
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -233,7 +246,7 @@ if(!userAddress.success){
     try {
       return await db.sequelize.transaction(async (transaction) => {
         const snapshotItems = await this.buildOrderItems(cartItems.data.items);
-        const totals = this.calculateTotals(snapshotItems, data);
+        const totals = this.calculateTotals(snapshotItems, serviceArea);
 
         const order = await OrderRepository.createOrder({
           order_number: generateOrderNumber(),
@@ -349,6 +362,7 @@ if(!userAddress.success){
             amount: totals.total_amount,
             status: payment.status,
             expires_in_minutes: isCOD ? null : paymentWindow,
+            expires_at: isCOD ? null : expiresAt.toISOString(),
             checkout_url: gatewaySession?.checkoutUrl || null,
             provider_session_id: gatewaySession?.providerSessionId || null
           }
@@ -381,8 +395,10 @@ if(!userAddress.success){
         amount: details.total_amount,
         status: latestPayment?.status || details.payment_status,
         expires_in_minutes: details.payment_status === PAYMENT_STATUS.SUCCESS ? null : paymentWindow,
+        expires_at: gatewayInfo.expires_at || null,
         checkout_url: gatewayInfo.checkout_url || null,
-        provider_session_id: gatewayInfo.provider_session_id || null
+        // only a waiting order reopens checkout; a paid one has nothing left to pay
+        provider_session_id: details.status === ORDER_STATUS.PENDING_PAYMENT ? gatewayInfo.provider_session_id || null : null
       }
     };
   }
@@ -462,23 +478,34 @@ if(!userAddress.success){
     // (or is now stale) — treat it as a no-op instead of erroring, so the
     // gateway sees a clean 200 and stops retrying.
     if (order.status !== ORDER_STATUS.PENDING_PAYMENT) {
+      // Money that arrived after the order expired or failed (its stock is gone): give it back.
+      // ponytail: a second checkout paid after Retry on an already paid order is not caught; match the
+      // payment's Razorpay order id against the order's payments if that ever happens.
+      if (event.type === "payment.succeeded" && [ORDER_STATUS.PAYMENT_EXPIRED, ORDER_STATUS.PAYMENT_FAILED].includes(order.status)) {
+        // a redelivered event finds it refunded already; the gateway refuses, and that is fine
+        await paymentGateway.refund({ transactionId: event.transactionId, amount: event.amount }).then(
+          () => logger.warn("payment.webhook.late_payment_refunded", { orderId: order.id, orderStatus: order.status }),
+          (error) => logger.warn("payment.webhook.late_refund_skipped", { orderId: order.id, error: error.message })
+        );
+        return await this.getOrderDetails(order.id, null);
+      }
       logger.info("payment.webhook.ignored", { orderId: event.orderId, orderStatus: order.status, eventType: event.type });
       return await this.getOrderDetails(order.id, null);
     }
 
-    const authorization = this.buildSystemAuthorization();
-    const data = {
-      transaction_id: event.transactionId,
-      gateway_response: event.raw,
-      remarks: `Payment ${event.type === "payment.succeeded" ? "confirmed" : "failed"} via gateway webhook`
-    };
-
     if (event.type === "payment.succeeded") {
-      return await this.handlePaymentSuccess(order.id, data, authorization);
+      return await this.handlePaymentSuccess(order.id, {
+        transaction_id: event.transactionId,
+        gateway_response: event.raw,
+        remarks: "Payment confirmed via gateway webhook"
+      }, this.buildSystemAuthorization());
     }
 
+    // One failed attempt doesn't fail the order: checkout lets the customer try again, and the expiry sweep
+    // ends an order nobody paid.
     if (event.type === "payment.failed") {
-      return await this.handlePaymentFailure(order.id, data, authorization);
+      logger.info("payment.webhook.attempt_failed", { orderId: order.id });
+      return await this.getOrderDetails(order.id, null);
     }
 
     logger.info("payment.webhook.unhandled_event", { orderId: event.orderId, eventType: event.type });
@@ -521,15 +548,19 @@ if(!userAddress.success){
     }));
   }
 
-  calculateTotals(items, data) {
+  // The fee comes from the address's zone (delivery-service serviceability), never from the request: the zone fee,
+  // or 0 once the items reach free_delivery_above (null = never free). It is fixed here; a later partial refund
+  // returns only the missing items. No coupons yet, so no discount.
+  calculateTotals(items, zone) {
     const subtotal = Number(items.reduce((sum, item) => sum + Number(item.line_total), 0).toFixed(2));
-    const deliveryFee = Number(data.delivery_fee || 0);
-    const discountAmount = Number(data.discount_amount || 0);
-    const totalAmount = Number((subtotal + deliveryFee - discountAmount).toFixed(2));
-
-    if (totalAmount < 0) {
-      throw new AppError("total_amount cannot be negative", 400);
+    const minimum = Number(zone.minimum_order_amount || 0);
+    if (subtotal < minimum) {
+      throw new AppError(`Minimum order is ₹${minimum}. Add ₹${(minimum - subtotal).toFixed(2)} more to place this order.`, 422);
     }
+    const freeAbove = zone.free_delivery_above;
+    const deliveryFee = freeAbove != null && subtotal >= Number(freeAbove) ? 0 : Number(zone.delivery_fee || 0);
+    const discountAmount = 0;
+    const totalAmount = Number((subtotal + deliveryFee - discountAmount).toFixed(2));
 
     return {
       subtotal,
@@ -627,6 +658,7 @@ if(!userAddress.success){
   // Dashboard numbers: today's orders/revenue, per-day series, counts by status, cancel rate, avg delivery time.
   // Cached 30 s per (warehouse, days, tz) so many admins refreshing don't repeat the same aggregate.
   // A store manager gets their own store's numbers whatever warehouse_id they send (none would mean all stores).
+  // by=warehouse (all stores only) adds `warehouses`: the same numbers for each warehouse, from the same queries.
   async getOrderStats(query = {}, user) {
     const ownStore = this.ownWarehouse(user);
     if (ownStore) query = { ...query, warehouse_id: ownStore };
@@ -634,46 +666,76 @@ if(!userAddress.success){
     if (query.warehouse_id && (!Number.isInteger(warehouseId) || warehouseId <= 0)) {
       throw new AppError("warehouse_id must be a positive number", 400);
     }
+    if (query.by !== undefined && query.by !== "warehouse") {
+      throw new AppError("by must be 'warehouse'", 400);
+    }
+    const byWarehouse = query.by === "warehouse" && !warehouseId;
     const days = Math.min(Math.max(Number.parseInt(query.days, 10) || 7, 1), 90);
     const tz = String(query.tz || "Asia/Kolkata");
     if (!/^[A-Za-z0-9_+-/]{1,40}$/.test(tz)) {
       throw new AppError("Invalid tz", 400);
     }
 
-    const cacheKey = `${warehouseId ?? "all"}|${days}|${tz}`;
+    const cacheKey = `${warehouseId ?? "all"}|${days}|${tz}|${byWarehouse}`;
     const hit = STATS_CACHE.get(cacheKey);
     if (hit && Date.now() - hit.at < STATS_TTL_MS) return hit.data;
 
     let raw;
     try {
-      raw = await OrderRepository.getStats({ warehouseId, days, tz });
+      raw = await OrderRepository.getStats({ warehouseId, days, tz, byWarehouse });
     } catch (error) {
       if (/time zone/i.test(error.message)) throw new AppError("Invalid tz", 400);
       throw error;
     }
 
-    const Order = await OrderRepository.getModel();
-    const byStatus = Object.fromEntries(Order.getAttributes().status.values.map((status) => [status, 0]));
+    // Collect the rows per group: "all" (every store, or the requested one) and, with by=warehouse, each warehouse.
+    const statuses = (await OrderRepository.getModel()).getAttributes().status.values;
+    const groups = new Map();
+    const groupOf = (row) => {
+      const key = row.total ? "all" : String(row.warehouse_id);
+      if (!groups.has(key)) {
+        groups.set(key, {
+          warehouse_id: row.total ? warehouseId : row.warehouse_id === null ? null : Number(row.warehouse_id),
+          byStatus: Object.fromEntries(statuses.map((status) => [status, 0])),
+          perDay: [],
+          avgDeliveryMinutes: null,
+          avgPackMinutesToday: null
+        });
+      }
+      return groups.get(key);
+    };
+    raw.perDay.forEach((row) => {
+      groupOf(row).perDay.push({ date: row.date, orders: Number(row.orders), cancelled: Number(row.cancelled), revenue: Number(row.revenue) });
+    });
     raw.byStatus.forEach((row) => {
-      byStatus[row.status] = row.count;
+      groupOf(row).byStatus[row.status] = row.count;
+    });
+    raw.delivery.forEach((row) => {
+      groupOf(row).avgDeliveryMinutes = row.minutes;
+    });
+    raw.pack.forEach((row) => {
+      groupOf(row).avgPackMinutesToday = row.minutes;
     });
 
-    const perDay = raw.perDay.map((row) => ({ ...row, orders: Number(row.orders), cancelled: Number(row.cancelled), revenue: Number(row.revenue) }));
-    const totalOrders = perDay.reduce((sum, row) => sum + row.orders, 0);
-    const totalCancelled = perDay.reduce((sum, row) => sum + row.cancelled, 0);
-    const today = perDay[perDay.length - 1] || { orders: 0, cancelled: 0, revenue: 0 };
-
-    const data = {
-      warehouse_id: warehouseId,
-      days,
-      tz,
-      today: { orders: today.orders, cancelled: today.cancelled, revenue: today.revenue },
-      byStatus,
-      perDay,
-      cancelRate: totalOrders ? Math.round((totalCancelled / totalOrders) * 1000) / 10 : null, // % over the window
-      avgDeliveryMinutes: raw.avgDeliveryMinutes,
-      avgPackMinutesToday: raw.avgPackMinutesToday
+    const summarize = ({ perDay, ...group }) => {
+      const totalOrders = perDay.reduce((sum, row) => sum + row.orders, 0);
+      const totalCancelled = perDay.reduce((sum, row) => sum + row.cancelled, 0);
+      const today = perDay[perDay.length - 1] || { orders: 0, cancelled: 0, revenue: 0 };
+      return {
+        ...group,
+        today: { orders: today.orders, cancelled: today.cancelled, revenue: today.revenue },
+        perDay,
+        cancelRate: totalOrders ? Math.round((totalCancelled / totalOrders) * 1000) / 10 : null // % over the window
+      };
     };
+
+    const data = { days, tz, ...summarize(groupOf({ total: true })) };
+    if (byWarehouse) {
+      data.warehouses = [...groups]
+        .filter(([key]) => key !== "all")
+        .map(([, group]) => summarize(group))
+        .sort((a, b) => (a.warehouse_id ?? 0) - (b.warehouse_id ?? 0));
+    }
 
     if (STATS_CACHE.size >= 100) STATS_CACHE.clear(); // tiny cache: keep it bounded
     STATS_CACHE.set(cacheKey, { at: Date.now(), data });
@@ -718,6 +780,18 @@ if(!userAddress.success){
     return { customers: Object.values(customers), summary: raw.summary };
   }
 
+  // Ids of customers with 2+ orders; auth-service filters its customer list with them. A store manager's: their store only.
+  // Paged by id: ?after=<last id>&limit=1..5000 (default 1000); next_after is null on the last page.
+  async getRepeatCustomerIds(query = {}, user) {
+    const after = query.after === undefined ? 0 : Number(query.after);
+    const limit = query.limit === undefined ? 1000 : Number(query.limit);
+    if (!Number.isInteger(after) || after < 0) throw new AppError("after must be a user id", 400);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 5000) throw new AppError("limit must be between 1 and 5000", 400);
+
+    const userIds = await OrderRepository.getRepeatCustomerIds({ warehouseId: this.ownWarehouse(user), after, limit });
+    return { user_ids: userIds, next_after: userIds.length === limit ? userIds.at(-1) : null };
+  }
+
   async getOrderDetails(orderId, user, options = {}) {
     const order = await OrderRepository.getOrderDetails(orderId, {
       transaction: options.transaction
@@ -751,6 +825,12 @@ if(!userAddress.success){
     orderJson.returns = [...(orderJson.returns || [])]
       .sort((a, b) => Number(a.id) - Number(b.id))
       .map(({ reject_reason, ...row }) => (this.isStaffUser(user) ? { ...row, reject_reason } : row));
+    // Refunds: the customer gets amount, reason label, status and date only (no note, no who).
+    orderJson.refunds = [...(orderJson.refunds || [])]
+      .sort((a, b) => Number(a.id) - Number(b.id))
+      .map((row) => (this.isStaffUser(user)
+        ? { ...row, reason_label: REFUND_REASONS[row.reason] }
+        : { amount: row.amount, reason_label: REFUND_REASONS[row.reason], status: row.status, created_at: row.created_at }));
     // Only the customer gets the delivery code (the rider asks them for it); staff and internal callers never do.
     if (user && !this.isStaffUser(user) && IN_TRANSIT_STATUSES.has(orderJson.status)) {
       orderJson.delivery_code = deliveryCode(orderJson.id);
@@ -850,6 +930,8 @@ if(!userAddress.success){
     const role = user?.role;
 
     return await db.sequelize.transaction(async (transaction) => {
+      // Lock first (a lock can't go on the joined read): two cancels at once must not refund twice.
+      await OrderRepository.getOrderById(orderId, { transaction, lock: transaction.LOCK.UPDATE });
       const order = await OrderRepository.getOrderWithItems(orderId, { transaction });
 
       if (!order) {
@@ -891,6 +973,10 @@ if(!userAddress.success){
       if (previousStatus === ORDER_STATUS.OUT_FOR_DELIVERY) {
         manualInventoryReview = true;
       }
+
+      // Everything not paid back yet, delivery fee included. Last, after the stock calls.
+      await this.refundOrder(order, round2(Number(order.total_amount) - Number(order.refunded_amount)), "CANCELLED",
+        data.changed_by || getUserId(user), transaction);
 
       return {
         order: await this.getOrderDetails(order.id, user, { transaction }),
@@ -958,6 +1044,8 @@ if(!userAddress.success){
     const db = await initializeModels();
 
     return await db.sequelize.transaction(async (transaction) => {
+      // two clicks on Finalize must not refund twice
+      await OrderRepository.getOrderById(orderId, { transaction, lock: transaction.LOCK.UPDATE });
       const order = await OrderRepository.getOrderWithItems(orderId, { transaction });
 
       if (!order) {
@@ -1027,16 +1115,23 @@ if(!userAddress.success){
     const pickerId = Number(getUserId(user));
     await OrderRepository.updateOrder(order.id, {
       status: newStatus,
-      refunded_amount: Number(order.refunded_amount) + refundTotal,
       picked_by: Number.isInteger(pickerId) ? pickerId : null
     }, { transaction });
+
+    // The missing items go back now; nothing at all left means the delivery fee too.
+    if (newStatus === ORDER_STATUS.CANCELLED) {
+      refundTotal = round2(Number(order.total_amount) - Number(order.refunded_amount));
+    }
+    const refund = await this.refundOrder(order, round2(refundTotal), "ITEMS_UNAVAILABLE", pickerId, transaction);
+    // Says what really happened: COD was never charged, and a refused refund waits for an admin's retry.
+    const refundNote = { SENT: "refunded", NOT_NEEDED: "not charged" }[refund.status] || "refund not sent";
 
     await this.recordStatusChange(order, {
       old_status: oldStatus,
       new_status: newStatus,
       changed_by: getUserId(user),
       remarks: unavailableItems.length > 0
-        ? `${unavailableItems.length} item(s) unavailable, ₹${refundTotal.toFixed(2)} refunded`
+        ? `${unavailableItems.length} item(s) unavailable, ₹${refundTotal.toFixed(2)} ${refundNote}`
         : "All items ready for delivery"
     }, transaction);
 
@@ -1055,13 +1150,17 @@ if(!userAddress.success){
       void this.publishEvent(OrderEvents.ORDER_ITEMS_FINALIZED, finalized);
     });
 
-    return await this.getOrderDetails(order.id, user, { transaction });
+    // `refund` tells the staff member's screen whether to warn (FAILED) or say nothing was charged (NOT_NEEDED).
+    const details = await this.getOrderDetails(order.id, user, { transaction });
+    const refundStatus = refund.status === "SENT" || refund.status === "NOT_NEEDED" ? refund.status : "FAILED";
+    return { ...details, refund: { status: refundStatus, amount: round2(refundTotal) } };
   }
 
   async confirmPartialOrder(orderId, decision, user, authorization) {
     const db = await initializeModels();
 
     return await db.sequelize.transaction(async (transaction) => {
+      await OrderRepository.getOrderById(orderId, { transaction, lock: transaction.LOCK.UPDATE });
       const order = await OrderRepository.getOrderWithItems(orderId, { transaction });
 
       if (!order) {
@@ -1076,7 +1175,6 @@ if(!userAddress.success){
 
       const oldStatus = order.status;
       let newStatus;
-      let additionalRefund = 0;
 
       if (decision === "ACCEPT_PARTIAL") {
         newStatus = ORDER_STATUS.READY_FOR_ASSIGNMENT;
@@ -1093,7 +1191,6 @@ if(!userAddress.success){
           }
 
           const refundAmount = Number(item.line_total);
-          additionalRefund += refundAmount;
 
           await OrderItemRepository.updateItem(item.id, {
             refund_amount: refundAmount,
@@ -1106,10 +1203,12 @@ if(!userAddress.success){
 
       this.assertTransition(oldStatus, newStatus);
 
-      await OrderRepository.updateOrder(order.id, {
-        status: newStatus,
-        refunded_amount: Number(order.refunded_amount) + additionalRefund
-      }, { transaction });
+      await OrderRepository.updateOrder(order.id, { status: newStatus }, { transaction });
+      // Declined: everything not paid back yet, delivery fee included.
+      if (newStatus === ORDER_STATUS.CANCELLED) {
+        await this.refundOrder(order, round2(Number(order.total_amount) - Number(order.refunded_amount)), "CANCELLED",
+          getUserId(user), transaction);
+      }
 
       await this.recordStatusChange(order, {
         old_status: oldStatus,
@@ -1124,37 +1223,66 @@ if(!userAddress.success){
     });
   }
 
-  async handlePaymentSuccess(orderId, data, authorization) {
-    const db = await initializeModels();
-
-    const existingOrder = await OrderRepository.getOrderById(orderId);
-    const existingPayment = await this.getPendingPayment(orderId);
-
-    if (!existingOrder) {
+  // The customer's return from checkout, and Retry on a waiting order, end here (webhooks can't reach a laptop).
+  async verifyPayment(orderId, user) {
+    const order = await OrderRepository.getOrderById(orderId);
+    if (!order) {
       throw new AppError("Order not found", 404);
     }
+    this.validateOrderAccess(order, user);
 
-    if (!existingPayment) {
-      throw new AppError("Pending payment not found", 404);
+    if (order.status === ORDER_STATUS.PENDING_PAYMENT) {
+      await this.syncPayment(orderId);
     }
+    return await this.getOrderDetails(orderId, user);
+  }
 
-    if (
-      existingOrder.status !== ORDER_STATUS.PENDING_PAYMENT ||
-      existingOrder.payment_status !== PAYMENT_STATUS.PENDING
-    ) {
-      throw new AppError("Only pending payment orders can be marked successful", 400);
-    }
+  // Asks the gateway whether the waiting payment was paid, and places the order if it was. True when paid.
+  async syncPayment(orderId) {
+    const payment = await this.getPendingPayment(orderId);
+    const sessionId = this.parseGatewayResponse(payment?.gateway_response).provider_session_id;
+    if (!sessionId) return false;
 
-    this.assertTransition(existingOrder.status, ORDER_STATUS.PLACED);
+    const paid = await paymentGateway.getPaidPayment(sessionId, payment.amount);
+    if (!paid) return false;
 
-    await this.confirmReservations(orderId, authorization);
+    await this.handlePaymentSuccess(orderId, {
+      transaction_id: paid.paymentId,
+      payment_method: GATEWAY_METHODS[paid.method],
+      gateway_response: { payment_id: paid.paymentId, method: paid.method },
+      remarks: "Payment confirmed with the gateway"
+    }, this.buildSystemAuthorization());
+    return true;
+  }
+
+  // Webhook, the customer's verify and the expiry sweep can all arrive at once: the order row lock lets one through,
+  // and the rest find it PLACED and return it as it is.
+  async handlePaymentSuccess(orderId, data, authorization) {
+    const db = await initializeModels();
+    let charged = false;
 
     const details = await db.sequelize.transaction(async (transaction) => {
-      const order = await OrderRepository.getOrderById(orderId, { transaction });
+      const order = await OrderRepository.getOrderById(orderId, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!order) {
+        throw new AppError("Order not found", 404);
+      }
+      if (order.status === ORDER_STATUS.PLACED && order.payment_status === PAYMENT_STATUS.SUCCESS) {
+        return await this.getOrderDetails(order.id, null, { transaction });
+      }
+      if (order.status !== ORDER_STATUS.PENDING_PAYMENT || order.payment_status !== PAYMENT_STATUS.PENDING) {
+        throw new AppError("Only pending payment orders can be marked successful", 400);
+      }
+
       const payment = await this.getPendingPayment(orderId, transaction);
+      if (!payment) {
+        throw new AppError("Pending payment not found", 404);
+      }
+
+      await this.confirmReservations(orderId, authorization);
 
       await PaymentRepository.updatePayment(payment.id, {
         status: PAYMENT_STATUS.SUCCESS,
+        ...(data.payment_method ? { payment_method: data.payment_method } : {}),
         transaction_id: data.transaction_id || payment.transaction_id,
         gateway_response: this.mergeGatewayResponse(payment.gateway_response, data.gateway_response),
         paid_at: new Date()
@@ -1174,14 +1302,17 @@ if(!userAddress.success){
         remarks: data.remarks || "Payment successful"
       }, transaction);
 
+      charged = true;
       return await this.getOrderDetails(order.id, null, { transaction });
     });
 
-    await this.publishEvent(PaymentEvents.PAYMENT_CHARGED, {
-      orderId,
-      amount: details.total_amount,
-      transactionId: details.latest_payment?.transaction_id
-    });
+    if (charged) {
+      await this.publishEvent(PaymentEvents.PAYMENT_CHARGED, {
+        orderId,
+        amount: details.total_amount,
+        transactionId: details.latest_payment?.transaction_id
+      });
+    }
 
     return details;
   }
@@ -1311,17 +1442,25 @@ if(!userAddress.success){
 
     const expired = [];
 
-    for (const order of orders) {
-      await this.releaseReservations(order.id, authorization, "expire");
+    for (const { id } of orders) {
+      // Paid but never came back (closed the tab): place it instead. If the gateway can't be asked, wait a round.
+      try {
+        if (await this.syncPayment(id)) continue;
+      } catch (error) {
+        logger.error("order.payment.expire_check_failed", { orderId: id, error: error.message });
+        continue;
+      }
 
-      await db.sequelize.transaction(async (transaction) => {
+      const done = await db.sequelize.transaction(async (transaction) => {
+        const order = await OrderRepository.getOrderById(id, { transaction, lock: transaction.LOCK.UPDATE });
+        if (order.status !== ORDER_STATUS.PENDING_PAYMENT) return false; // paid or retried meanwhile
+
+        await this.releaseReservations(order.id, authorization, "expire");
         const payment = await this.getPendingPayment(order.id, transaction);
 
         if (payment) {
           await PaymentRepository.updatePayment(payment.id, { status: PAYMENT_STATUS.EXPIRED }, { transaction });
         }
-
-        this.assertTransition(order.status, ORDER_STATUS.PAYMENT_EXPIRED);
 
         await OrderRepository.updateOrder(order.id, {
           status: ORDER_STATUS.PAYMENT_EXPIRED,
@@ -1334,9 +1473,10 @@ if(!userAddress.success){
           changed_by: null,
           remarks: "Payment reservation expired"
         }, transaction);
+        return true;
       });
 
-      expired.push(order.id);
+      if (done) expired.push(id);
     }
 
     return {
@@ -1353,6 +1493,12 @@ if(!userAddress.success){
     }
 
     this.validateOrderAccess(order, user);
+
+    // Still waiting: paid already, or reopen the same checkout (its window is still running).
+    if (order.status === ORDER_STATUS.PENDING_PAYMENT) {
+      await this.syncPayment(orderId);
+      return await this.buildOrderResponse(order, user);
+    }
     this.assertTransition(order.status, ORDER_STATUS.PENDING_PAYMENT);
 
     const latestPayment = await PaymentRepository.findOne(
@@ -1443,6 +1589,7 @@ if(!userAddress.success){
             amount: freshOrder.total_amount,
             status: payment.status,
             expires_in_minutes: paymentWindow,
+            expires_at: expiresAt.toISOString(),
             checkout_url: gatewaySession.checkoutUrl,
             provider_session_id: gatewaySession.providerSessionId
           }
@@ -1767,6 +1914,119 @@ if(!userAddress.success){
       logger.error("order.refund.failed", { orderId: order.id, amount, error: error.message });
       return { status: "FAILED", ref: null };
     }
+  }
+
+  // Pays back `amount` of an order before delivery (cancel, unavailable items) and keeps the record. Paid online:
+  // refunded through the gateway and logged in order_refunds, FAILED when the gateway refuses (an admin retries; the
+  // cancel itself still goes through). Cash on delivery: nothing was charged, so the rider just collects that much less.
+  // Call it with the order row locked, after the other HTTP calls (inventory), so money moves last.
+  async refundOrder(order, amount, reason, actorId, transaction) {
+    if (!(amount > 0)) return { status: "NOT_NEEDED", ref: null };
+
+    const refund = await this.sendRefund(order, amount, transaction);
+    if (refund.status === "NOT_NEEDED") {
+      order.refunded_amount = round2(Number(order.refunded_amount) + amount);
+      await OrderRepository.updateOrder(order.id, { refunded_amount: order.refunded_amount }, { transaction });
+      return refund;
+    }
+
+    const db = await initializeModels();
+    await db.OrderRefund.create({
+      order_id: order.id,
+      amount,
+      reason,
+      refunded_by: Number.isInteger(Number(actorId)) ? Number(actorId) : null,
+      gateway_refund_id: refund.ref,
+      status: refund.status === "SENT" ? "SENT" : "FAILED"
+    }, { transaction });
+    return refund;
+  }
+
+  // An admin sends again a refund the gateway refused.
+  async retryRefund(orderId, refundId, user) {
+    const db = await initializeModels();
+
+    return await db.sequelize.transaction(async (transaction) => {
+      const order = await OrderRepository.getOrderById(orderId, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!order) {
+        throw new AppError("Order not found", 404);
+      }
+      this.validateOrderAccess(order, user);
+
+      const row = await db.OrderRefund.findOne({ where: { id: refundId, order_id: order.id }, transaction });
+      if (!row) {
+        throw new AppError("Refund not found", 404);
+      }
+      if (row.status !== "FAILED") {
+        throw new AppError("This refund was already sent", 409);
+      }
+
+      const refund = await this.sendRefund(order, Number(row.amount), transaction);
+      if (refund.status !== "SENT") {
+        throw new AppError("The payment gateway refused the refund again — refund it by hand", 502);
+      }
+      await row.update({ status: "SENT", gateway_refund_id: refund.ref }, { transaction });
+
+      return await this.getOrderDetails(order.id, user, { transaction });
+    });
+  }
+
+  // An admin pays back part of a delivered order as goodwill (damaged, wrong or missing item, other). Gateway-paid
+  // orders only: cash goes back outside the system. Not when the order has a return (that one refunds it). Several
+  // per order, up to what is still unrefunded; the order row is locked so two clicks can't go past that.
+  async goodwillRefund(orderId, data, user) {
+    const db = await initializeModels();
+
+    return await db.sequelize.transaction(async (transaction) => {
+      const order = await OrderRepository.getOrderById(orderId, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!order) {
+        throw new AppError("Order not found", 404);
+      }
+      this.validateOrderAccess(order, user);
+
+      if (order.status !== ORDER_STATUS.DELIVERED) {
+        throw new AppError("Only a delivered order can get a goodwill refund", 409);
+      }
+      // A rejected return paid nothing back, so it doesn't block.
+      const returns = await OrderReturnRepository.getReturnsByOrderId(order.id, { transaction });
+      if (returns.some((row) => row.status !== RETURN_STATUS.REJECTED)) {
+        throw new AppError("This order has a return — refund it through the return", 409);
+      }
+      const payment = await PaymentRepository.getSuccessfulPayment(order.id, { transaction });
+      if (order.collected_method === "CASH" || payment?.payment_method === "COD") {
+        throw new AppError("Paid in cash — refund outside the system", 409);
+      }
+      const left = round2(Number(order.total_amount) - Number(order.refunded_amount));
+      if (data.amount > left) {
+        throw new AppError(left > 0 ? `Only ₹${left.toFixed(2)} can still be refunded on this order` : "Nothing left to refund on this order", 409);
+      }
+
+      const refund = await this.sendRefund(order, data.amount, transaction);
+      if (refund.status !== "SENT") {
+        throw refund.status === "FAILED"
+          ? new AppError("The payment gateway refused the refund — nothing was refunded", 502)
+          : new AppError("No online payment to refund on this order", 409);
+      }
+
+      const actorId = Number(getUserId(user));
+      const label = REFUND_REASONS[data.reason];
+      await db.OrderRefund.create({
+        order_id: order.id,
+        amount: data.amount,
+        reason: data.reason,
+        note: data.note || null,
+        refunded_by: Number.isInteger(actorId) ? actorId : null,
+        gateway_refund_id: refund.ref
+      }, { transaction });
+      await this.recordStatusChange(order, {
+        old_status: order.status,
+        new_status: order.status,
+        changed_by: Number.isInteger(actorId) ? actorId : null,
+        remarks: `Goodwill refund ₹${data.amount.toFixed(2)} — ${label}`
+      }, transaction);
+
+      return await this.getOrderDetails(order.id, user, { transaction });
+    });
   }
 
   // How each returned line was split: restocked + written off must add up to its quantity. With all, every line needs

@@ -2,9 +2,9 @@ import { useState } from "react";
 import { CheckCircle2, XCircle, Loader2 } from "lucide-react";
 import { toast } from "@/components/ui/sonner";
 import { useOrderFulfillment } from "@/hooks/use-order";
+import { notify } from "@/lib/notify";
 
 const REVIEWABLE_STATUSES = ["PLACED", "CONFIRMED"];
-
 const STATUS_BADGE = {
   READY: "bg-success/10 text-success",
   NOT_AVAILABLE: "bg-warning/10 text-warning-foreground",
@@ -100,11 +100,12 @@ const OrderFulfillmentTab = ({ order }) => {
   const handleFinalize = () => {
     finalizeItems.mutate(undefined, {
       onSuccess: (result) => {
-        const status = result?.data?.status;
+        const { status, refund } = result?.data || {};
+        if (notify.refundNotSent(result)) return;
         if (status === "READY_FOR_ASSIGNMENT") {
           toast.success("All items ready — order moved to assignment.");
         } else if (status === "CANCELLED") {
-          toast.success("All items unavailable — order cancelled and refunded.");
+          toast.success(`All items unavailable — order cancelled, ${refund?.status === "NOT_NEEDED" ? "nothing was charged" : "and refunded"}.`);
         } else {
           toast.success("Some items unavailable — customer asked to confirm.");
         }

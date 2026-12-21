@@ -31,6 +31,7 @@ const ZoneTable = ({ zones = [], onEdit, onDelete, isLoading, selectedId }) => {
               <th className="px-5 py-3.5 font-medium text-muted-foreground sm:px-6">Radius</th>
               <th className="px-5 py-3.5 font-medium text-muted-foreground sm:px-6">Fee</th>
               <th className="px-5 py-3.5 font-medium text-muted-foreground sm:px-6">Min order</th>
+              <th className="px-5 py-3.5 font-medium text-muted-foreground sm:px-6">Free above</th>
               <th className="px-5 py-3.5 font-medium text-muted-foreground sm:px-6">ETA</th>
               <th className="px-5 py-3.5 font-medium text-muted-foreground sm:px-6">Status</th>
               <th className="px-5 py-3.5 text-right font-medium text-muted-foreground sm:px-6">Actions</th>
@@ -55,6 +56,9 @@ const ZoneTable = ({ zones = [], onEdit, onDelete, isLoading, selectedId }) => {
                 </td>
                 <td className="px-5 py-4 text-muted-foreground sm:px-6">₹{zone.delivery_fee ?? 0}</td>
                 <td className="px-5 py-4 text-muted-foreground sm:px-6">₹{zone.minimum_order_amount ?? 0}</td>
+                <td className="px-5 py-4 text-muted-foreground sm:px-6">
+                  {zone.free_delivery_above != null ? `₹${zone.free_delivery_above}` : "Never"}
+                </td>
                 <td className="px-5 py-4 text-muted-foreground sm:px-6">
                   {zone.estimated_delivery_time != null ? `${zone.estimated_delivery_time} min` : "—"}
                 </td>

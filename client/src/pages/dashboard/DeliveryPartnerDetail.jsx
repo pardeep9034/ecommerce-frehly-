@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { getProfile } from "@/apis/authApi";
 import OnboardingTimeline from "@/components/dashboard/OnboardingTimeline";
 import PageHeader from "@/components/dashboard/PageHeader";
+import ReassignRiderDialog from "@/components/dashboard/ReassignRiderDialog";
 import { Avatar, Card, StatusPill } from "@/components/partner/PartnerBits";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { usePartnerOnboarding, usePartnerWork, useUpdatePartner } from "@/hooks/use-delivery";
@@ -181,6 +182,7 @@ const DeliveryPartnerDetail = () => {
   const [suspendOpen, setSuspendOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [zoneOpen, setZoneOpen] = useState(false);
+  const [moving, setMoving] = useState(null);
 
   if (isLoading) return <Notice backTo={BACK}>Loading partner…</Notice>;
   if (error || !onboarding) {
@@ -249,17 +251,12 @@ const DeliveryPartnerDetail = () => {
       <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
         <div className="space-y-5">
           <Card>
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="font-display text-base font-semibold text-foreground">Active assignments</h2>
-              <button type="button" onClick={() => notify.notWired("Reassigning orders from here")} className="text-sm font-semibold text-primary hover:underline">
-                Reassign
-              </button>
-            </div>
+            <h2 className="mb-3 font-display text-base font-semibold text-foreground">Active assignments</h2>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border text-left text-muted-foreground">
-                    {["Order", "Status", "Customer", "Assigned"].map((h) => <th key={h} className="py-2 pr-4 font-medium">{h}</th>)}
+                    {["Order", "Status", "Customer", "Assigned", ""].map((h) => <th key={h} className="py-2 pr-4 font-medium">{h}</th>)}
                   </tr>
                 </thead>
                 <tbody>
@@ -268,7 +265,15 @@ const DeliveryPartnerDetail = () => {
                       <td className="py-3 pr-4 font-semibold text-foreground">#{a.order_id}</td>
                       <td className="py-3 pr-4"><StatusPill status={STEP_LABEL[a.status] ?? a.status} /></td>
                       <td className="py-3 pr-4 text-muted-foreground">{a.customer_name}</td>
-                      <td className="py-3 text-muted-foreground">{whenIST(a.assigned_at)}</td>
+                      <td className="py-3 pr-4 text-muted-foreground">{whenIST(a.assigned_at)}</td>
+                      {/* Only before pickup; after that the rider has the goods and it's a handover. */}
+                      <td className="py-3 text-right">
+                        {a.kind === "DELIVERY" && a.status === "ASSIGNED" && (
+                          <button type="button" onClick={() => setMoving(a)} className="text-sm font-semibold text-primary hover:underline">
+                            Reassign
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -342,6 +347,15 @@ const DeliveryPartnerDetail = () => {
 
       {editOpen && <EditPartnerDialog partner={partner} update={update} onClose={() => setEditOpen(false)} />}
       {zoneOpen && <ZoneDialog partner={partner} openJobs={openJobs} update={update} onClose={() => setZoneOpen(false)} />}
+      {moving && (
+        <ReassignRiderDialog
+          assignmentId={moving.id}
+          warehouseId={moving.warehouse_id}
+          currentPartnerId={partner.id}
+          orderLabel={`#${moving.order_id}`}
+          onClose={() => setMoving(null)}
+        />
+      )}
 
       <Dialog open={suspendOpen} onOpenChange={(open) => !open && setSuspendOpen(false)}>
         <DialogContent>

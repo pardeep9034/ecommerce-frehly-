@@ -59,10 +59,12 @@ class UserRepository extends BaseRepository {
 
   // Admin customer list. Only safe columns are selected (never password_hash / tokens).
   // Addresses load in a second query (`separate`) so limit/offset stay on the users.
-  async findCustomers({ id, search, isActive, joinedSince, limit, offset }) {
+  async findCustomers({ id, ids, search, isActive, joinedSince, limit, offset }) {
     const Model = await this.getModel();
     const where = { role: "CUSTOMER", deleted_at: null };
     if (id) where.id = id;
+    // Combines with `id`; an empty list matches nobody.
+    if (ids) where[Op.and] = [{ id: ids }];
     if (typeof isActive === "boolean") where.is_active = isActive;
     if (joinedSince) where.created_at = { [Op.gte]: joinedSince };
     if (search) {

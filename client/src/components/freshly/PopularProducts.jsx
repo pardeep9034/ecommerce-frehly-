@@ -1,13 +1,13 @@
 import React from 'react'
 import { ChevronRight, Loader2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import useProduct from "@/hooks/use-product";
+import { useStorefrontProducts } from "@/hooks/use-product";
 import ShopProductCard from './ShopProductCard';
 
+// "New arrivals": the 8 newest products on sale (the list comes newest first). Real "popular" needs order counts.
 export const PopularProducts = () => {
-    const { productsByType } = useProduct({ page: 1, limit: 8, type: "POPULAR" });
-    const { isLoading, error } = productsByType;
-    const products = productsByType?.data?.data?.products || [];
+    const { products: all, isLoading, error } = useStorefrontProducts();
+    const products = all.slice(0, 8);
 
     if (isLoading) {
         return (
@@ -22,7 +22,7 @@ export const PopularProducts = () => {
     if (error) {
         return (
           <div className="mx-auto max-w-screen-2xl px-4 py-12 text-center text-destructive font-medium">
-            Failed to load popular products.
+            Failed to load new arrivals.
           </div>
         )
     }
@@ -32,7 +32,7 @@ export const PopularProducts = () => {
       <div className="mx-auto max-w-screen-2xl px-3 sm:px-6 lg:px-8">
         <div className="mb-8 flex items-end justify-between">
           <div>
-            <h2 className="text-sm font-black text-foreground sm:text-4xl tracking-tight">Popular Products</h2>
+            <h2 className="text-sm font-black text-foreground sm:text-4xl tracking-tight">New Arrivals</h2>
             <div className="mt-1.5 h-1 w-8 rounded-full bg-success"></div>
           </div>
           <Link 

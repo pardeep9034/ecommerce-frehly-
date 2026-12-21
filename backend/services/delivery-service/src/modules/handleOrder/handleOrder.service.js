@@ -353,79 +353,107 @@ class HandleOrderService {
     const order = await response.json().catch(() => null);
     return order?.data?.status === status;
   }
+  // Super admin: the order is ASSIGNED but still at the store, and it should go with another rider. The old job ends
+  // as TRANSFERRED (gone from that rider's app, their slot freed); the new one starts at ASSIGNED with its own pickup
+  // code (pickup codes come from the assignment id). The order itself stays ASSIGNED. After pickup it's a handover.
   async reAssignOrder(data, user, assignmentId) {
-    //check assingment exist or not
     const assignment = await DeliveryAssignmentRepository.findById(assignmentId);
-    if (!assignment) {
+    if (!assignment || assignment.kind !== "DELIVERY") {
       throw new AppError("Assignment not found", 404);
     }
+    const current = await DeliveryAssignmentRepository.getDeliveryAssignmentByOrderId(assignment.order_id);
+    if (assignment.status !== "ACTIVE" || current?.id !== assignment.id) {
+      throw new AppError("This is no longer the order's current rider. Reload and try again.", 409);
+    }
+    if (assignment.delivery_partner_id === data.new_delivery_partner_id) {
+      throw new AppError("The order is already with this rider", 409);
+    }
 
-    const orderResponse = await fetch(
-      `${ORDER_SERVICE_URL}/${assignment.order_id}`,
-    );
-    if (!orderResponse.ok) {
-    throw new AppError("Order Service unavailable",500);
-}
-    const order = await orderResponse.json();
-    if(!order.succses){
-      throw new ("order not found",404)
+    const orderResponse = await fetch(`${env.ORDER_SERVICE_URL}/${assignment.order_id}`, { headers: { Authorization: this.buildSystemAuthorization() } });
+    const order = orderResponse.ok ? await orderResponse.json() : null;
+    if (!order?.success) {
+      throw new AppError("order not found", 404);
     }
     if (order.data.status !== "ASSIGNED") {
-      throw new AppError("order is not eligible for re-assign");
+      throw new AppError("Only an order still waiting at the store can change rider. After pickup, use a handover.", 409);
     }
-    //check new partner exist and have capablity to accept the order
-    const deliveryPartner = await DeliveryPartnerRepository.findOne({
-      id: data.new_delivery_partner_id,
-      status: "ACTIVE",
-      is_online: true,
-      current_active_orders: {
-        [Op.lt]: Sequelize.col("max_active_orders"),
-      },
-    });
-    if (!deliveryPartner) {
-      throw new AppError("delivery partner is not capable of accepting order");
-    }
-     const db = await initializeModels();
-      const transaction = db.sequelize.transaction();
-    try {
-     
-      // update old assignment
-      const oldAssignment = await DeliveryAssignmentRepository.updateById(
-        { status: "TRANSFERRED" },
-        { assignmentId, transaction },
-      );
-      const { id, created_at, updated_at, ...newAssignmentdata } = assignment;
-      newAssignmentdata.delivery_partner_id = data.new_delivery_partner_id;
-      
-      const newAssignment =
-        await DeliveryAssignmentRepository.createDeliveryAssignment(
-          newAssignmentdata,
-          { transaction },
-        );
-        
-      
 
-      //create assignmnet log
+    await this.availablePartner(data.new_delivery_partner_id);
+
+    const db = await initializeModels();
+    const transaction = await db.sequelize.transaction();
+    try {
+      // Only while still ACTIVE: two reassigns at once, or a pickup in between, leave this at 0 rows.
+      const [ended] = await DeliveryAssignmentRepository.updateById(
+        assignment.id,
+        { status: "TRANSFERRED" },
+        { where: { id: assignment.id, status: "ACTIVE" }, transaction },
+      );
+      if (!ended) {
+        throw new AppError("This is no longer the order's current rider. Reload and try again.", 409);
+      }
+
+      const job = assignment.get({ plain: true });
+      const newAssignment = await DeliveryAssignmentRepository.createDeliveryAssignment(
+        {
+          order_id: job.order_id,
+          delivery_partner_id: data.new_delivery_partner_id,
+          delivery_slot_id: job.delivery_slot_id,
+          warehouse_id: job.warehouse_id,
+          zone_id: job.zone_id,
+          pickup_name: job.pickup_name,
+          pickup_address: job.pickup_address,
+          pickup_latitude: job.pickup_latitude,
+          pickup_longitude: job.pickup_longitude,
+          pickup_contact_name: job.pickup_contact_name,
+          pickup_contact_phone: job.pickup_contact_phone,
+          customer_name: job.customer_name,
+          customer_phone: job.customer_phone,
+          delivery_address: job.delivery_address,
+          delivery_latitude: job.delivery_latitude,
+          delivery_longitude: job.delivery_longitude,
+          assignment_source: "MANUAL",
+          assigned_by: user?.user_id ?? null,
+          assigned_at: new Date(),
+        },
+        { transaction },
+      );
+
       await DeliveryAssignmentHistoryRepository.createAssignmentHistory(
         {
-          order_id: assignment.order_id,
+          order_id: job.order_id,
           assignment_id: newAssignment.id,
           action: "REASSIGNED",
-          old_delivery_partner_id: assignment.delivery_partner_id,
+          old_delivery_partner_id: job.delivery_partner_id,
           new_delivery_partner_id: data.new_delivery_partner_id,
           reason: data.reason,
-          changed_by: user.user_id,
+          changed_by: Number(user?.user_id) || null,
           changed_at: new Date(),
         },
         { transaction },
       );
+      // The partner app reads a job's step from the latest status row for that order and rider.
+      await DeliveryStatusHistoryRepository.createStatusHistory(
+        { order_id: job.order_id, delivery_partner_id: data.new_delivery_partner_id, status: "ASSIGNED", remarks: `Reassigned: ${data.reason}` },
+        { transaction },
+      );
+
+      await DeliveryPartnerRepository.updateDeliveryPartner(
+        job.delivery_partner_id,
+        { current_active_orders: Sequelize.literal("GREATEST(current_active_orders - 1, 0)") },
+        { transaction },
+      );
+      await DeliveryPartnerRepository.updateDeliveryPartner(
+        data.new_delivery_partner_id,
+        { current_active_orders: Sequelize.literal("current_active_orders + 1") },
+        { transaction },
+      );
+
       await transaction.commit();
-      // inform new rider
-      return  newAssignment;
+      return newAssignment;
     } catch (error) {
       await transaction.rollback();
-      if (error instanceof AppError) throw error;
-      throw new AppError(error.message, 500);
+      throw error;
     }
   }
   // `partner` is the caller's row when a DELIVERY_PARTNER is calling (staff pass nothing). A partner only acts on their own
@@ -652,6 +680,21 @@ throw new AppError("order is not found",404)
   // Who is delivering an order, for the admin order page. The newest assignment wins, so a handed-over order shows the
   // partner holding it now. null when the order was never assigned.
   // Store accounts (manager, staff) see only their own store's assignments.
+  // The customer's rider: name and phone while the order's latest assignment is ACTIVE, else null.
+  async getMyRider(orderId, authorization) {
+    // Read with the customer's token: order-service refuses someone else's order, which ends here as a 404.
+    const orderResponse = await fetch(`${env.ORDER_SERVICE_URL}/${orderId}`, { headers: { Authorization: authorization } });
+    const order = await orderResponse.json().catch(() => null);
+    if (!order?.success) {
+      throw new AppError("order not found", 404);
+    }
+    const assignment = await DeliveryAssignmentRepository.getDeliveryAssignmentByOrderId(orderId);
+    if (assignment?.status !== "ACTIVE") return null;
+    // The assignment's own partner include hides name and phone (default scope), so read them unscoped.
+    const partner = await DeliveryPartnerRepository.findWithZone(assignment.delivery_partner_id);
+    return partner ? { name: partner.name, phone: partner.phone } : null;
+  }
+
   async getAssignmentByOrder(orderId, user) {
     const assignment = await DeliveryAssignmentRepository.getDeliveryAssignmentByOrderId(orderId);
     if (!assignment) return null;

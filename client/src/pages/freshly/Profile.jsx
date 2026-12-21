@@ -1,85 +1,144 @@
 import React, { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { getProfile } from '@/apis/authApi';
-import { getUserAddresses, deleteAddress, setDefaultAddress } from '@/apis/userApi';
+import {
+  getProfile,
+  updateProfile,
+  requestPhoneChangeOtp,
+  changePassword,
+  logoutOtherDevices,
+  forgotPassword,
+  logoutAndReload,
+} from '@/apis/authApi';
+import { setDefaultAddress } from '@/apis/userApi';
 import AddressFormModal from '@/components/freshly/AddressFormModal';
 import OtpModal from '@/components/freshly/OtpModal';
 import OtpPage from '@/components/freshly/OtpPage';
 import EnterNewPasswordModal from '@/components/freshly/EnterNewPasswordModal';
 import useAddress from '@/hooks/use-address';
-import { forgotPassword } from '@/apis/authApi';
+import { getToken } from '@/lib/tokenStorage';
+import { notify } from '@/lib/notify';
 
-import { 
-  User, 
-  MapPin, 
-  ShoppingBag, 
-  LogOut, 
-  Plus, 
-  Edit2, 
-  CheckCircle2, 
+import {
+  User,
+  MapPin,
+  ShoppingBag,
+  LogOut,
+  Plus,
+  CheckCircle2,
   MapPinned,
   ShieldCheck,
-  CreditCard,
-  Settings
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-import { useDispatch } from 'react-redux';
-import { logout } from '@/redux/authSlice';
 
+const INPUT = "w-full rounded-[1.5rem] bg-slate-50 px-6 py-4 text-sm font-bold text-slate-900 border border-slate-200 outline-none focus:border-primary focus:bg-white";
+const PRIMARY_BTN = "rounded-full bg-primary px-8 py-4 text-[10px] font-black uppercase tracking-widest text-white hover:bg-primary/90 transition-all disabled:opacity-60";
+const PLAIN_BTN = "rounded-full border border-slate-200 bg-white px-8 py-4 text-[10px] font-black uppercase tracking-widest text-slate-700 hover:border-primary hover:text-primary transition-all disabled:opacity-60";
+const EMPTY_PASSWORDS = { current: '', next: '', confirm: '' };
 
 const Profile = () => {
   const [activeTab, setActiveTab] = useState('personal');
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
-  const [isOtpModalOpen, setIsOtpModalOpen] = useState(false);
-  const [showEnterPasswordModal,setShowEnterPasswordModal]=useState(false);
   const [currentAddress, setCurrentAddress] = useState(null);
+  const [isOtpModalOpen, setIsOtpModalOpen] = useState(false);
+  const [showEnterPasswordModal, setShowEnterPasswordModal] = useState(false);
+  // Personal info editing; a new mobile number first needs the code sent to it.
+  const [form, setForm] = useState(null);
+  const [otp, setOtp] = useState({ sentTo: null, code: '' });
+  const [passwords, setPasswords] = useState(EMPTY_PASSWORDS);
   const navigate = useNavigate();
-  const dispatch = useDispatch();
-  const token = localStorage.getItem("token");
   const queryClient = useQueryClient();
-  const {addresses, isLoading: isAddressesLoading} = useAddress();
+  const { addresses, isLoading: isAddressesLoading, deleteAddress } = useAddress();
 
+  // Same key as the Navbar, so a saved name shows there at once.
   const { data: profile, isLoading } = useQuery({
     queryKey: ["profile"],
-    queryFn: async () => {
-      const res = await getProfile();
-      return res;
-    },
-    enabled: !!token,
+    queryFn: getProfile,
+    enabled: !!getToken(),
   });
-  console.log(profile);
-      const { mutate, isPending } = useMutation({
-          mutationFn: (phone) => forgotPassword(phone),
-          onSuccess: (data) => {
-              setIsOtpModalOpen(true)
-          },
-          onError: (err) => {
-              setErrors((prev) => ({
-                  ...prev,
-                  general:
-                      err?.response?.data?.message || "Invalid credentials",
-              }));
-          },
-      });
 
-  // const { data: addresses, isLoading: isAddressesLoading } = useQuery({
-  //   queryKey: ["addresses", profile?.id],
-  //   queryFn: async () => {
-  //     const res = await getUserAddresses(profile.id);
-  //     return res.data;
-  //   },
-  //   enabled: !!profile?.id,
-  // });
+  const mobileChanged = !!form && form.phone !== profile?.phone;
+  const codeSent = mobileChanged && otp.sentTo === form.phone;
 
-  const deleteMutation = useMutation({
-    mutationFn: deleteAddress,
-    onSuccess: () => queryClient.invalidateQueries(["addresses", profile?.id])
+  const sendCode = useMutation({
+    mutationFn: (phone) => requestPhoneChangeOtp(phone),
+    onSuccess: (result, phone) => {
+      setOtp({ sentTo: phone, code: '' });
+      // The code only comes back in development (SMS prints to the server log).
+      notify.success(result?.data?.otp ? `Code sent (dev: ${result.data.otp})` : `Code sent to +91 ${phone}`);
+    },
+    onError: (error) => notify.apiError(error, "Couldn't send the code"),
+  });
+
+  const saveProfile = useMutation({
+    mutationFn: () => updateProfile({
+      first_name: form.first_name.trim(),
+      last_name: form.last_name.trim(),
+      email: form.email.trim(),
+      ...(mobileChanged && { phone: form.phone, otp: otp.code.trim() }),
+    }),
+    onSuccess: (fresh) => {
+      queryClient.setQueryData(["profile"], fresh);
+      setForm(null);
+      notify.success("Profile saved");
+    },
+    onError: (error) => notify.apiError(error, "Couldn't save your profile"),
+  });
+
+  const updatePassword = useMutation({
+    mutationFn: () => changePassword(passwords.current, passwords.next),
+    onSuccess: ({ data }) => {
+      setPasswords(EMPTY_PASSWORDS);
+      const n = data?.signed_out_sessions;
+      notify.success(n ? `Password changed. Signed out of ${n} other device${n === 1 ? "" : "s"}.` : "Password changed");
+    },
+    onError: (error) => notify.apiError(error, "Couldn't change the password"),
+  });
+
+  const signOutOthers = useMutation({
+    mutationFn: logoutOtherDevices,
+    onSuccess: (result) => notify.success(result.message),
+    onError: (error) => notify.apiError(error, "Couldn't sign out the other devices"),
+  });
+
+  // Forgot password: a code to their own mobile, then a new password.
+  const forgot = useMutation({
+    mutationFn: () => forgotPassword(profile.phone),
+    onSuccess: () => setIsOtpModalOpen(true),
+    onError: (error) => notify.apiError(error, "Couldn't send the code"),
   });
 
   const setDefaultMutation = useMutation({
-    mutationFn: (addressId) => setDefaultAddress(addressId, profile.id),
-    onSuccess: () => queryClient.invalidateQueries(["addresses", profile?.id])
+    mutationFn: (addressId) => setDefaultAddress(addressId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["addresses"] }),
+    onError: (error) => notify.apiError(error, "Couldn't change the default address"),
   });
+
+  const startEdit = () => {
+    setForm({
+      first_name: profile.first_name || '',
+      last_name: profile.last_name || '',
+      email: profile.email || '',
+      phone: profile.phone || '',
+    });
+    setOtp({ sentTo: null, code: '' });
+  };
+
+  const onSaveProfile = (event) => {
+    event.preventDefault();
+    if (mobileChanged && !codeSent) return sendCode.mutate(form.phone);
+    saveProfile.mutate();
+  };
+
+  const onChangePassword = (event) => {
+    event.preventDefault();
+    if (passwords.next !== passwords.confirm) return notify.error("The new passwords don't match");
+    updatePassword.mutate();
+  };
+
+  const onDeleteAddress = (address) => {
+    if (!window.confirm(`Delete the ${address.address_type.toLowerCase()} address at ${address.address_line_1}?`)) return;
+    deleteAddress.mutate(address.id, { onError: (error) => notify.apiError(error, "Couldn't delete the address") });
+  };
 
   const openAddModal = () => {
     setCurrentAddress(null);
@@ -91,18 +150,30 @@ const Profile = () => {
     setIsAddressModalOpen(true);
   };
 
-  const handleLogout = () => {
-    dispatch(logout());
-    navigate('/login');
-  };
-
   const tabs = [
     { id: 'personal', label: 'Personal Info', icon: User },
     { id: 'address', label: 'My Addresses', icon: MapPin },
     { id: 'orders', label: 'My Orders', icon: ShoppingBag, path: '/orders' },
     { id: 'security', label: 'Account Security', icon: ShieldCheck },
-    { id: 'payment', label: 'Payment Methods', icon: CreditCard },
   ];
+
+  if (!getToken()) {
+    return (
+      <div className="mx-auto flex max-w-md flex-col items-center px-4 py-16 text-center">
+        <div className="mb-4 rounded-full bg-gray-50 p-6 text-gray-400">
+          <User className="h-12 w-12" />
+        </div>
+        <h3 className="text-xl font-bold text-gray-900">Log in to see your profile</h3>
+        <p className="mt-2 text-gray-500">Your details, addresses and security settings show up here once you're logged in.</p>
+        <Link
+          to="/phone-login"
+          className="mt-8 rounded-xl bg-primary px-8 py-3 text-sm font-bold text-white transition-colors hover:bg-primary/90"
+        >
+          Log in
+        </Link>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -115,28 +186,36 @@ const Profile = () => {
     );
   }
 
+  if (!profile) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-muted p-4 text-center">
+        <h2 className="text-xl font-bold text-gray-900">Couldn't load your profile</h2>
+        <p className="mt-2 text-gray-600">Please refresh the page or log in again.</p>
+      </div>
+    );
+  }
+
+  const initials = `${profile.first_name?.[0] ?? ''}${profile.last_name?.[0] ?? ''}`;
+
   return (
     <div className="min-h-screen bg-background py-12 lg:py-24">
       <div className="mx-auto max-w-screen-xl px-4 sm:px-6 lg:px-8">
         <div className="flex flex-col lg:flex-row gap-8 items-start">
-          
+
           {/* Sidebar */}
           <aside className="w-full lg:w-80 shrink-0 sticky lg:top-32">
             <div className="overflow-hidden rounded-[3rem] bg-white shadow-2xl shadow-slate-200/60 border border-white">
               <div className="relative bg-primary p-10 text-center text-white overflow-hidden">
                 <div className="absolute -right-10 -top-10 h-32 w-32 rounded-full bg-white/5 blur-2xl"></div>
                 <div className="absolute -left-10 -bottom-10 h-32 w-32 rounded-full bg-yellow-400/10 blur-2xl"></div>
-                
+
                 <div className="relative mx-auto mb-6 h-28 w-28">
                   <div className="flex h-full w-full items-center justify-center rounded-[2.5rem] bg-white/10 text-4xl font-black backdrop-blur-xl border-2 border-white/20 shadow-2xl">
-                    {profile?.first_name?.[0]}{profile?.last_name?.[0]}
+                    {initials || <User className="h-12 w-12" />}
                   </div>
-                  <button className="absolute -bottom-2 -right-2 rounded-2xl bg-yellow-400 p-3 text-primary shadow-2xl hover:scale-110 active:scale-95 transition-all border-4 border-primary">
-                    <Edit2 className="h-4 w-4" />
-                  </button>
                 </div>
-                <h2 className="text-2xl font-black tracking-tighter leading-none mb-1">{profile?.first_name} {profile?.last_name}</h2>
-                <p className="text-[10px] font-black text-success/60 uppercase tracking-[0.3em] mt-2">Verified Member</p>
+                <h2 className="text-2xl font-black tracking-tighter leading-none mb-1">{profile.first_name} {profile.last_name}</h2>
+                <p className="text-xs font-bold text-white/70 mt-2">+91 {profile.phone}</p>
               </div>
 
               <nav className="p-4 space-y-1">
@@ -148,8 +227,8 @@ const Profile = () => {
                         else setActiveTab(tab.id);
                     }}
                     className={`group flex w-full items-center gap-4 rounded-[1.5rem] px-6 py-4 text-sm font-black transition-all ${
-                      activeTab === tab.id 
-                        ? "bg-primary text-white shadow-2xl shadow-success/20" 
+                      activeTab === tab.id
+                        ? "bg-primary text-white shadow-2xl shadow-success/20"
                         : "text-slate-500 hover:bg-slate-50 hover:text-primary"
                     }`}
                   >
@@ -157,11 +236,11 @@ const Profile = () => {
                     {tab.label}
                   </button>
                 ))}
-                
+
                 <div className="my-6 h-px bg-slate-100 mx-4"></div>
-                
-                <button 
-                  onClick={handleLogout}
+
+                <button
+                  onClick={() => logoutAndReload()}
                   className="group flex w-full items-center gap-4 rounded-[1.5rem] px-6 py-5 text-sm font-black text-rose-500 hover:bg-rose-50 transition-all border border-transparent hover:border-rose-100"
                 >
                   <LogOut className="h-5 w-5 transition-transform group-hover:-translate-x-1" />
@@ -174,7 +253,7 @@ const Profile = () => {
           {/* Main Content Area */}
           <main className="flex-1 w-full">
             <div className="rounded-[3.5rem] bg-white p-8 lg:p-16 shadow-2xl shadow-slate-200/60 border border-white min-h-[700px]">
-              
+
               {activeTab === 'personal' && (
                 <div className="animate-in fade-in slide-in-from-bottom-8 duration-700">
                   <div className="mb-12 flex flex-col sm:flex-row sm:items-end justify-between gap-6">
@@ -186,30 +265,52 @@ const Profile = () => {
                       <h2 className="text-4xl font-black text-slate-900 tracking-tighter">Personal Information</h2>
                       <p className="text-base font-bold text-slate-400 mt-3 leading-relaxed max-w-md">Update your profile details and manage how you appear on the platform.</p>
                     </div>
-                    <button className="rounded-full bg-slate-900 px-8 py-4 text-[10px] font-black uppercase tracking-widest text-white hover:bg-primary hover:scale-105 active:scale-95 transition-all shadow-xl shadow-slate-900/10">
-                      Edit Profile
-                    </button>
+                    {!form && (
+                      <button onClick={startEdit} className="rounded-full bg-slate-900 px-8 py-4 text-[10px] font-black uppercase tracking-widest text-white hover:bg-primary hover:scale-105 active:scale-95 transition-all shadow-xl shadow-slate-900/10">
+                        Edit Profile
+                      </button>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-8">
-                    <InfoCard label="First Name" value={profile?.first_name || "N/A"} />
-                    <InfoCard label="Last Name" value={profile?.last_name || "N/A"} />
-                    <InfoCard label="Email Address" value={profile?.email || "N/A"} isVerified />
-                    <InfoCard label="Phone Number" value={profile?.phone || "N/A"} />
-                  </div>
-
-                  <div className="mt-16 rounded-[2.5rem] bg-slate-50 p-10 border border-slate-100 relative overflow-hidden group">
-                    <div className="absolute -right-20 -bottom-20 h-64 w-64 rounded-full bg-slate-200/20 blur-3xl group-hover:scale-110 transition-transform duration-700"></div>
-                    <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-8">
-                        <div className="max-w-md">
-                            <h3 className="text-xl font-black text-slate-900 mb-2">Password & Security</h3>
-                            <p className="text-sm text-slate-500 font-bold leading-relaxed">It's a good idea to use a strong password that you don't use elsewhere.</p>
-                        </div>
-                        <button onClick={()=>{mutate(profile?.phone)}} className="rounded-2xl bg-white border border-slate-200 px-8 py-4 text-xs font-black text-slate-800 hover:border-primary hover:text-primary transition-all shadow-sm">
-                            Change Password
+                  {form ? (
+                    <form onSubmit={onSaveProfile} className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-8">
+                      <Field label="First Name">
+                        <input className={INPUT} required minLength={2} maxLength={50} value={form.first_name}
+                          onChange={(e) => setForm({ ...form, first_name: e.target.value })} />
+                      </Field>
+                      <Field label="Last Name">
+                        <input className={INPUT} maxLength={50} value={form.last_name}
+                          onChange={(e) => setForm({ ...form, last_name: e.target.value })} />
+                      </Field>
+                      <Field label="Email Address">
+                        <input className={INPUT} type="email" value={form.email}
+                          onChange={(e) => setForm({ ...form, email: e.target.value })} />
+                      </Field>
+                      <Field label="Mobile Number">
+                        <input className={INPUT} required inputMode="numeric" pattern="[0-9]{10}" maxLength={10} title="10-digit mobile number"
+                          value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value.replace(/\D/g, '') })} />
+                      </Field>
+                      {codeSent && (
+                        <Field label={`Code sent to +91 ${form.phone}`}>
+                          <input className={INPUT} required inputMode="numeric" pattern="[0-9]{4,8}" maxLength={8} autoComplete="one-time-code"
+                            value={otp.code} onChange={(e) => setOtp({ ...otp, code: e.target.value.replace(/\D/g, '') })} />
+                        </Field>
+                      )}
+                      <div className="md:col-span-2 flex flex-wrap gap-3">
+                        <button type="submit" disabled={sendCode.isPending || saveProfile.isPending} className={PRIMARY_BTN}>
+                          {mobileChanged && !codeSent ? "Send code to new number" : "Save changes"}
                         </button>
+                        <button type="button" onClick={() => setForm(null)} className={PLAIN_BTN}>Cancel</button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-8">
+                      <InfoCard label="First Name" value={profile.first_name || "N/A"} />
+                      <InfoCard label="Last Name" value={profile.last_name || "N/A"} />
+                      <InfoCard label="Email Address" value={profile.email || "N/A"} isVerified={profile.email_verified} />
+                      <InfoCard label="Phone Number" value={profile.phone || "N/A"} isVerified={profile.phone_verified} />
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
 
@@ -224,7 +325,7 @@ const Profile = () => {
                       <h2 className="text-4xl font-black text-slate-900 tracking-tighter">My Addresses</h2>
                       <p className="text-base font-bold text-slate-400 mt-3 leading-relaxed max-w-md">Manage your delivery locations for faster checkout experience.</p>
                     </div>
-                    <button 
+                    <button
                       onClick={openAddModal}
                       className="flex items-center gap-2 rounded-full bg-primary px-8 py-4 text-[10px] font-black uppercase tracking-widest text-white hover:bg-primary/90 hover:scale-105 active:scale-95 transition-all shadow-2xl shadow-success/30"
                     >
@@ -235,10 +336,10 @@ const Profile = () => {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
                     {addresses?.map(address => (
-                      <AddressCard 
+                      <AddressCard
                         key={address.id}
-                        type={address.address_type} 
-                        isDefault={address.is_default} 
+                        type={address.address_type}
+                        isDefault={address.is_default}
                         name={address.full_name}
                         address={`${address.address_line_1} ${address.address_line_2 || ''}`}
                         city={address.city}
@@ -246,7 +347,7 @@ const Profile = () => {
                         pincode={address.postal_code}
                         phone={address.phone}
                         onEdit={() => openEditModal(address)}
-                        onDelete={() => deleteMutation.mutate(address.id)}
+                        onDelete={() => onDeleteAddress(address)}
                         onSetDefault={() => setDefaultMutation.mutate(address.id)}
                       />
                     ))}
@@ -259,19 +360,52 @@ const Profile = () => {
                 </div>
               )}
 
-              {['security', 'payment'].includes(activeTab) && (
-                <div className="flex flex-col items-center justify-center h-full py-20 text-center animate-in zoom-in duration-500">
-                  <div className="mb-8 rounded-full bg-slate-50 p-12 text-slate-200">
-                    <Settings className="h-20 w-20 animate-[spin_10s_linear_infinite]" />
+              {activeTab === 'security' && (
+                <div className="animate-in fade-in slide-in-from-bottom-8 duration-700">
+                  <div className="mb-12">
+                    <div className="inline-flex items-center gap-2 rounded-full bg-success px-4 py-1.5 text-[10px] font-black uppercase tracking-widest text-white mb-4">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Security
+                    </div>
+                    <h2 className="text-4xl font-black text-slate-900 tracking-tighter">Account Security</h2>
+                    <p className="text-base font-bold text-slate-400 mt-3 leading-relaxed max-w-md">It's a good idea to use a strong password that you don't use elsewhere.</p>
                   </div>
-                  <h3 className="text-3xl font-black text-slate-900 tracking-tighter uppercase italic">{activeTab} Section</h3>
-                  <p className="mt-4 max-w-xs text-slate-400 font-bold leading-relaxed">This module is currently under development. Stay tuned for new features!</p>
-                  <button 
-                    onClick={() => setActiveTab('personal')}
-                    className="mt-10 text-xs font-black uppercase tracking-widest text-primary underline decoration-2 underline-offset-8 decoration-yellow-400"
-                  >
-                    Back to Profile
-                  </button>
+
+                  <form onSubmit={onChangePassword} className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-8">
+                    <Field label="Current Password">
+                      <input className={INPUT} type="password" required autoComplete="current-password" value={passwords.current}
+                        onChange={(e) => setPasswords({ ...passwords, current: e.target.value })} />
+                    </Field>
+                    <div className="hidden md:block" />
+                    <Field label="New Password">
+                      <input className={INPUT} type="password" required minLength={8} maxLength={100} autoComplete="new-password"
+                        title="At least 8 characters, with a letter and a number" value={passwords.next}
+                        onChange={(e) => setPasswords({ ...passwords, next: e.target.value })} />
+                    </Field>
+                    <Field label="Confirm New Password">
+                      <input className={INPUT} type="password" required autoComplete="new-password" value={passwords.confirm}
+                        onChange={(e) => setPasswords({ ...passwords, confirm: e.target.value })} />
+                    </Field>
+                    <div className="md:col-span-2 flex flex-wrap items-center gap-4">
+                      <button type="submit" disabled={updatePassword.isPending} className={PRIMARY_BTN}>Change password</button>
+                      <button type="button" disabled={forgot.isPending} onClick={() => forgot.mutate()}
+                        className="text-xs font-black text-primary underline underline-offset-4">
+                        Forgot it, or never set one?
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="mt-16 rounded-[2.5rem] bg-slate-50 p-10 border border-slate-100">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-8">
+                      <div className="max-w-md">
+                        <h3 className="text-xl font-black text-slate-900 mb-2">Signed in somewhere else?</h3>
+                        <p className="text-sm text-slate-500 font-bold leading-relaxed">Sign out every other phone and browser. This device stays signed in.</p>
+                      </div>
+                      <button type="button" disabled={signOutOthers.isPending} onClick={() => signOutOthers.mutate()} className={PLAIN_BTN}>
+                        Sign out other devices
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -280,27 +414,34 @@ const Profile = () => {
         </div>
       </div>
 
-      <AddressFormModal 
+      <AddressFormModal
         isOpen={isAddressModalOpen}
         onClose={() => setIsAddressModalOpen(false)}
         initialData={currentAddress}
-        userId={profile?.id}
       />
-      <OtpModal open={isOtpModalOpen} onClose={ ()=>{setIsOtpModalOpen(false) } }>
+      <OtpModal open={isOtpModalOpen} onClose={() => setIsOtpModalOpen(false)}>
         <OtpPage
-        onSuccess={()=>{setIsOtpModalOpen(false) ; setShowEnterPasswordModal(true)}}
-        phone={profile.phone}
-        type="FORGOT_PASSWORD"
-
-        >
-
-        </OtpPage>
+          onSuccess={() => { setIsOtpModalOpen(false); setShowEnterPasswordModal(true); }}
+          phone={profile.phone}
+          type="FORGOT_PASSWORD"
+        />
       </OtpModal>
-       <EnterNewPasswordModal open={showEnterPasswordModal} onClose={() => setShowEnterPasswordModal(false)}  >
-                  </EnterNewPasswordModal>
+      {/* A reset ends every session, this one included, so sign in again with the new password. */}
+      <EnterNewPasswordModal
+        open={showEnterPasswordModal}
+        onClose={() => setShowEnterPasswordModal(false)}
+        onDone={() => logoutAndReload("/login")}
+      />
     </div>
   );
 };
+
+const Field = ({ label, children }) => (
+  <label className="space-y-3 block">
+    <span className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 ml-1">{label}</span>
+    {children}
+  </label>
+);
 
 const InfoCard = ({ label, value, isVerified }) => (
   <div className="space-y-3 group">
@@ -324,17 +465,14 @@ const AddressCard = ({ type, isDefault, name, address, city, state, pincode, pho
           <span className="text-[8px] font-black uppercase tracking-[0.2em] text-white">Default</span>
       </div>
     )}
-    
+
     <div className="absolute -right-10 -bottom-10 h-32 w-32 rounded-full bg-slate-100/50 blur-2xl group-hover:scale-150 transition-transform duration-700"></div>
 
     <div className="flex items-center gap-4 mb-8">
       <div className={`flex h-12 w-12 items-center justify-center rounded-2xl shadow-inner transition-all duration-500 ${isDefault ? 'bg-primary text-white' : 'bg-slate-100 text-slate-400 group-hover:bg-primary group-hover:text-white'}`}>
         <MapPinned className="h-6 w-6" />
       </div>
-      <div>
-        <h3 className="text-lg font-black text-slate-900 tracking-tight leading-none mb-1">{type}</h3>
-        <p className={`text-[10px] font-black uppercase tracking-widest ${isDefault ? 'text-primary' : 'text-slate-400'}`}>Primary Delivery</p>
-      </div>
+      <h3 className="text-lg font-black text-slate-900 tracking-tight leading-none">{type}</h3>
     </div>
 
     <div className="space-y-2 relative z-10">

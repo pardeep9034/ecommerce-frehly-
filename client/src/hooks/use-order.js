@@ -1,23 +1,38 @@
-import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDispatch } from "react-redux";
 import OrderApi from "../apis/orderApi";
 import { clearCart } from "@/redux/cartSlice";
+import { getToken } from "@/lib/tokenStorage";
+
+// Nothing more happens to these on its own, so their screens stop refreshing.
+const FINISHED_ORDER_STATUSES = new Set(["DELIVERED", "CANCELLED", "PAYMENT_FAILED", "PAYMENT_EXPIRED"]);
+
+// My Orders: 10 a page, newest first, "Show more" fetches the next. Refreshes every 30 s while an order is still moving.
+export const useMyOrders = () => {
+  const query = useInfiniteQuery({
+    queryKey: ["my-orders"],
+    queryFn: ({ pageParam }) => OrderApi.fetchMyOrders(pageParam),
+    initialPageParam: 1,
+    getNextPageParam: ({ data }) => (data.pagination.hasNextPage ? data.pagination.currentPage + 1 : undefined),
+    // signed out the call can only 401, and each 401 starts a token refresh
+    enabled: !!getToken(),
+    refetchInterval: (query) =>
+      query.state.data?.pages.some(({ data }) => data.orders.some((order) => !FINISHED_ORDER_STATUSES.has(order.status))) ? 30000 : false,
+  });
+
+  return {
+    orders: query.data?.pages.flatMap(({ data }) => data.orders) ?? [],
+    isLoading: query.isLoading,
+    isError: query.isError,
+    hasMore: query.hasNextPage,
+    loadMore: query.fetchNextPage,
+    loadingMore: query.isFetchingNextPage,
+  };
+};
 
 const useOrder = () => {
   const queryClient = useQueryClient();
   const dispatch = useDispatch();
-  const {
-    data: orders,
-    isLoading,
-    isError,
-    error,
-    refetch,
-  } = useQuery({
-    queryKey: ["my-orders"],
-    queryFn: () => OrderApi.fetchMyOrders(),
-    // signed out (cart page) the call can only 401, and each 401 starts a token refresh
-    enabled: !!localStorage.getItem("token"),
-  });
    const placeOrderMutation = useMutation({
     mutationFn: (data) => OrderApi.placeOrder(data),
 
@@ -35,11 +50,6 @@ const useOrder = () => {
   });
 
   return {
-    orders: orders?.data || [],
-    isLoading,
-    isError,
-    error,
-    refetch,
     placeOrder:placeOrderMutation
   };
 };
@@ -55,10 +65,10 @@ export const ORDER_STATUS_GROUPS = [
 
 // GET /orders/admin/stats: today's orders/revenue, per-day series, counts by status, cancel rate, avg delivery.
 // One aggregate request (cached 30 s on the server); `warehouseId` empty = all warehouses.
-export const useOrderStats = (warehouseId, days = 7) => {
+export const useOrderStats = (warehouseId, days = 7, by) => {
   const query = useQuery({
-    queryKey: ["admin-order-stats", warehouseId || null, days],
-    queryFn: () => OrderApi.fetchOrderStats(warehouseId || undefined, days),
+    queryKey: ["admin-order-stats", warehouseId || null, days, by ?? null],
+    queryFn: () => OrderApi.fetchOrderStats(warehouseId || undefined, days, by),
     staleTime: 30000,
   });
   return { stats: query.data?.data ?? null, isLoading: query.isLoading };
@@ -155,6 +165,27 @@ export const useRetryPayment = (orderId) => {
   });
 };
 
+export const useCancelOrder = (orderId) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (reason) => OrderApi.cancelOrder(orderId, reason),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["order-detail", orderId] });
+      queryClient.invalidateQueries({ queryKey: ["my-orders"] });
+    },
+  });
+};
+
+export const useRetryRefund = (orderId) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (refundId) => OrderApi.retryRefund(orderId, refundId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["order-detail", orderId] }),
+  });
+};
+
 export const useRequestReturn = (orderId) => {
   const queryClient = useQueryClient();
 
@@ -164,7 +195,14 @@ export const useRequestReturn = (orderId) => {
   });
 };
 
-const LIVE_ORDER_STATUSES =new Set(["DELIVERED", "CANCELLED", "PAYMENT_FAILED", "PAYMENT_EXPIRED"]);
+export const useGoodwillRefund = (orderId) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (body) => OrderApi.goodwillRefund(orderId, body),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["order-detail", orderId] }),
+  });
+};
 
 export const useOrderDetail = (orderId) => {
   const {
@@ -179,7 +217,7 @@ export const useOrderDetail = (orderId) => {
     // The delivery timeline progresses on the server with no user action —
     // poll while the order is still moving so the page reflects that
     // without a manual refresh.
-    refetchInterval: (query) => (LIVE_ORDER_STATUSES.has(query.state.data?.data?.status) ? false : 15000),
+    refetchInterval: (query) => (FINISHED_ORDER_STATUSES.has(query.state.data?.data?.status) ? false : 15000),
   });
 
   return {

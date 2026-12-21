@@ -14,6 +14,8 @@ router.get("/:id", ProductController.getProductById);
 //check product and varient id exist or not
 // router.get("/check/:productId/:varientId", ProductController.checkProductAndVarientExists);
 router.post("/",superAdminOnly,validate("createProductSchema"), ProductController.createProduct);
+// Products Import CSV: { rows: [...] } -> counts + the rows that failed (productImport.service.js).
+router.post("/import",superAdminOnly,validate("importProductsSchema"), ProductController.importProducts);
 router.put("/:id",superAdminOnly,validate("updateProductSchema"), ProductController.updateProduct);
 router.delete("/:id",superAdminOnly,validate("deleteProductSchema"), ProductController.deleteProduct);
 
