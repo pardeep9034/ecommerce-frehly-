@@ -1,5 +1,5 @@
 import axios from "axios";
-import { getToken, setToken, clearToken } from "@/lib/tokenStorage";
+import { getToken, setToken, clearToken, isRemembered, authArea } from "@/lib/tokenStorage";
 import { store } from "@/redux/store";
 
 /* ================= AXIOS INSTANCE ================= */
@@ -21,6 +21,9 @@ api.interceptors.request.use((config) => {
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
+
+  // Which refresh cookie auth-service sets / reads / clears (login, refresh, logout).
+  config.headers["x-auth-area"] = authArea();
 
   // The store serving the customer's chosen location (LocationPicker). A header the caller set itself wins.
   const warehouseId = store.getState().location.current?.warehouse_id;
@@ -89,7 +92,7 @@ api.interceptors.response.use(
         const res = await axios.post(
           `${import.meta.env.VITE_API_BASE_URL}/auth/refresh-token`,
           {},
-          { withCredentials: true }
+          { withCredentials: true, headers: { "x-auth-area": authArea() } }
         );
 
         const newAccessToken = res.data.data.accessToken;
@@ -99,7 +102,7 @@ api.interceptors.response.use(
         // Keep whichever storage the old token was already in, so a
         // non-remembered admin session doesn't get silently upgraded
         // to a persistent one on refresh.
-        setToken(newAccessToken, !!localStorage.getItem("token"));
+        setToken(newAccessToken, isRemembered());
 
         api.defaults.headers.common.Authorization = `Bearer ${newAccessToken}`;
 

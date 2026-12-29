@@ -17,6 +17,7 @@ import logger from "../../utils/Logger.js";
 import { getOrderRules } from "../../utils/orderRules.js";
 import { getStaffName } from "../../utils/staffNames.js";
 import { deliveryCode } from "../../utils/deliveryCode.js";
+import { HUMAN_STAFF_ROLES } from "../../constants/roles.js";
 
 const STATS_CACHE = new Map();
 const STATS_TTL_MS = 30 * 1000;
@@ -109,8 +110,14 @@ const REFUND_REASONS = {
   WRONG_OR_MISSING: "Wrong or missing item",
   OTHER: "Other",
   CANCELLED: "Order cancelled",
-  ITEMS_UNAVAILABLE: "Items the store didn't have"
+  ITEMS_UNAVAILABLE: "Items the store didn't have",
+  GATEWAY: "Refunded in Razorpay"
 };
+
+// Staff opening an order asks the gateway for its refunds at most this often (the page polls every 15 s).
+// ponytail: per-process memory, fine for one order-service container; share it (Redis) if it ever runs several.
+const REFUND_SYNC_TTL_MS = 60 * 1000;
+const REFUND_SYNCED_AT = new Map();
 
 // JPEG or PNG by the file's first bytes, else null.
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -226,6 +233,10 @@ if(!userAddress.success){
 
     // The cart was priced and stock-checked against x-warehouse-id; the order must go to the warehouse that serves
     // the address. A mismatch means the customer changed location without switching store.
+    // Without a pin the store comes from the pincode alone (lowest id), not the nearest one the customer browsed.
+    if (userAddress.data.latitude == null || userAddress.data.longitude == null) {
+      throw new AppError("Pin this address on the map before ordering to it", 422);
+    }
     const serviceArea = await getServiceArea(userAddress.data);
     if (!serviceArea.serviceable) {
       throw new AppError("We don't deliver to this address yet", 422);
@@ -1961,6 +1972,13 @@ if(!userAddress.success){
         throw new AppError("This refund was already sent", 409);
       }
 
+      // Already redone in the Razorpay dashboard? Then it is recorded now instead of refunded a second time.
+      await this.applyGatewayRefunds(order, transaction);
+      await row.reload({ transaction });
+      if (row.status === "SENT") {
+        return await this.getOrderDetails(order.id, user, { transaction });
+      }
+
       const refund = await this.sendRefund(order, Number(row.amount), transaction);
       if (refund.status !== "SENT") {
         throw new AppError("The payment gateway refused the refund again — refund it by hand", 502);
@@ -1969,6 +1987,88 @@ if(!userAddress.success){
 
       return await this.getOrderDetails(order.id, user, { transaction });
     });
+  }
+
+  // Records the refunds the gateway has and we don't: made in the Razorpay dashboard, which no webhook tells a laptop
+  // about. A FAILED row of the same amount is the refund that was redone there, so it becomes SENT; any other is a new
+  // GATEWAY row. Totals, payment status and the event follow the same rules as sendRefund. The caller locks the order
+  // row. Returns how many were recorded.
+  // ponytail: a return whose own refund FAILED and was redone in the dashboard shows as a GATEWAY row, and the return
+  // keeps saying FAILED; match on order_returns.refund_amount too if that happens.
+  async applyGatewayRefunds(order, transaction) {
+    if (round2(order.refunded_amount) >= round2(order.total_amount)) return 0;
+    const payment = await PaymentRepository.getSuccessfulPayment(order.id, { transaction });
+    if (!payment?.transaction_id || payment.payment_method === "COD") return 0;
+
+    const db = await initializeModels();
+    const rows = await db.OrderRefund.findAll({ where: { order_id: order.id }, order: [["id", "ASC"]], transaction });
+    const returns = await OrderReturnRepository.getReturnsByOrderId(order.id, { transaction });
+    const known = new Set([...rows.map((row) => row.gateway_refund_id), ...returns.map((row) => row.refund_ref)].filter(Boolean));
+    const found = (await paymentGateway.getRefunds(payment.transaction_id)).filter((refund) => !known.has(refund.refundId));
+    if (!found.length) return 0;
+
+    const failed = rows.filter((row) => row.status === "FAILED");
+    for (const refund of found) {
+      const match = failed.find((row) => round2(row.amount) === round2(refund.amount));
+      if (match) {
+        failed.splice(failed.indexOf(match), 1);
+        await match.update({ status: "SENT", gateway_refund_id: refund.refundId }, { transaction });
+      } else {
+        await db.OrderRefund.create({
+          order_id: order.id, amount: refund.amount, reason: "GATEWAY", refunded_by: null, gateway_refund_id: refund.refundId
+        }, { transaction });
+      }
+      await this.recordStatusChange(order, {
+        old_status: order.status,
+        new_status: order.status,
+        changed_by: null,
+        remarks: `Refund ₹${refund.amount.toFixed(2)} found in Razorpay (${refund.refundId})`
+      }, transaction);
+    }
+
+    const refunded = round2(Math.min(Number(order.total_amount), Number(order.refunded_amount) + found.reduce((sum, r) => sum + r.amount, 0)));
+    const full = refunded >= Number(order.total_amount);
+    await OrderRepository.updateOrder(order.id, {
+      refunded_amount: refunded,
+      ...(full ? { payment_status: PAYMENT_STATUS.REFUNDED } : {})
+    }, { transaction });
+    if (full) {
+      await PaymentRepository.updatePayment(payment.id, { status: PAYMENT_STATUS.REFUNDED }, { transaction });
+    }
+    order.refunded_amount = refunded;
+
+    transaction.afterCommit(() => {
+      for (const refund of found) {
+        void this.publishEvent(PaymentEvents.PAYMENT_REFUNDED, {
+          orderId: order.id, transactionId: payment.transaction_id, amount: refund.amount, refundId: refund.refundId
+        });
+      }
+    });
+    logger.info("order.refund_sync.recorded", { orderId: order.id, count: found.length });
+    return found.length;
+  }
+
+  // Before staff see an order: picks up refunds made in the Razorpay dashboard (at most once a minute per order).
+  // Never fails the page: a gateway that doesn't answer leaves the order as the database has it, and an order this
+  // person can't open is left to getOrderDetails to refuse.
+  async syncRefunds(orderId, user) {
+    if (!HUMAN_STAFF_ROLES.includes(user?.role)) return;
+    if (Date.now() - (REFUND_SYNCED_AT.get(orderId) || 0) < REFUND_SYNC_TTL_MS) return;
+    REFUND_SYNCED_AT.set(orderId, Date.now());
+
+    const db = await initializeModels();
+    try {
+      await db.sequelize.transaction(async (transaction) => {
+        const order = await OrderRepository.getOrderById(orderId, { transaction, lock: transaction.LOCK.UPDATE });
+        if (!order) return;
+        this.validateOrderAccess(order, user);
+        await this.applyGatewayRefunds(order, transaction);
+      });
+    } catch (error) {
+      if (error.statusCode !== 403) {
+        logger.warn("order.refund_sync.failed", { orderId, error: error.message });
+      }
+    }
   }
 
   // An admin pays back part of a delivered order as goodwill (damaged, wrong or missing item, other). Gateway-paid

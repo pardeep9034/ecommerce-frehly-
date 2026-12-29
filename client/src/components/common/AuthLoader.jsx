@@ -2,13 +2,14 @@ import { useEffect } from "react";
 import { useDispatch } from "react-redux";
 import { setUser, logout } from "@/redux/authSlice";
 import { getProfile } from "@/apis/authApi";
+import { getToken } from "@/lib/tokenStorage";
 
 const AuthLoader = ({ children }) => {
   const dispatch = useDispatch();
 
   useEffect(() => {
     const initAuth = async () => {
-      const token = localStorage.getItem("token");
+      const token = getToken();
 
       if (!token) return;
 

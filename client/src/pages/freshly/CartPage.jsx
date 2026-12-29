@@ -37,6 +37,7 @@ const CartPage = () => {
   const [step, setStep] = useState(1); // 1: Cart, 2: Address, 3: Payment
   const [authOpen, setAuthOpen] = useState(false);
   const [selectedAddress, setSelectedAddress] = useState(null);
+  const [pinAddress, setPinAddress] = useState(null); // a saved address being pinned before it can be used
   // "UPI" = pay online in Razorpay's window (the customer can still pick card or netbanking there)
   const [paymentMethod, setPaymentMethod] = useState("UPI");
   const cart = useCart();
@@ -46,11 +47,14 @@ const CartPage = () => {
   const activeAddress = selectedAddress ?? addresses?.find((address) => address.id === location?.address_id) ?? null;
   // The order goes to the store serving its address, so picking an address moves the delivery location there.
   const selectAddress = (address) => {
+    // No pin: only the pincode would pick the store (lowest id, not nearest), so it gets pinned first.
+    if (address.latitude == null) return setPinAddress(address);
     setSelectedAddress(address);
-    if (address.id !== location?.address_id) chooseLocation.mutate({ address });
+    // also when the location came from this address before it had a pin (pincode only)
+    if (address.id !== location?.address_id || location?.lat == null) chooseLocation.mutate({ address });
   };
   const addressNotServed = activeAddress && location?.address_id === activeAddress.id && !location.serviceable;
-  const canUseAddress = activeAddress && !addressNotServed && !chooseLocation.isPending;
+  const canUseAddress = activeAddress && activeAddress.latitude != null && !addressNotServed && !chooseLocation.isPending;
 
     const { data: profile, isLoading } = useQuery({
       queryKey: ["profile"],
@@ -215,7 +219,7 @@ const CartPage = () => {
                             <button 
                               onClick={() => cart.remove(item)}
                               aria-label={`Remove ${item.product_name || "item"}`}
-                              className="rounded-full p-2 text-slate-400 transition-all hover:bg-destructive hover:text-destructive"
+                              className="rounded-full p-2 text-slate-400 transition-all hover:bg-destructive hover:text-accent-foreground"
                             >
                               <Trash2 className="h-5 w-5" />
                             </button>
@@ -290,6 +294,9 @@ const CartPage = () => {
                             phone={address.phone}
                             isSelected={activeAddress?.id === address.id}
                         />
+                        {address.latitude == null && (
+                          <p className="mt-2 text-xs font-bold text-destructive text-left">No map pin yet. Tap to pin it and deliver here.</p>
+                        )}
                       </div>
                     ))
                   ) : (
@@ -443,9 +450,9 @@ const CartPage = () => {
         </div>
       </div>
         <AddressFormModal 
-        isOpen={addressModalOpen}
-        onClose={() => setAddressModalOpen(false)}
-        initialData={null} // No initial data for new address
+        isOpen={addressModalOpen || Boolean(pinAddress)}
+        onClose={() => { setAddressModalOpen(false); setPinAddress(null); }}
+        initialData={pinAddress}
         prefill={location?.pincode ? { postal_code: location.pincode } : undefined}
         onSaved={(address) => address?.id && selectAddress(address)}
         onSuccess={() => {

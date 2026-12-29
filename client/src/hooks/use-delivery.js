@@ -1,11 +1,12 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import DeliveryApi from "../apis/deliveryApi";
 
-export const useAvailablePartners = (enabled) => {
+// warehouseId: the order's store. An admin has no store of their own, and the server refuses the list without one.
+export const useAvailablePartners = (enabled, warehouseId) => {
   const { data, isLoading } = useQuery({
-    queryKey: ["available-delivery-partners"],
-    queryFn: () => DeliveryApi.fetchAvailablePartners(),
-    enabled,
+    queryKey: ["available-delivery-partners", warehouseId],
+    queryFn: () => DeliveryApi.fetchAvailablePartners(warehouseId),
+    enabled: enabled && !!warehouseId,
   });
 
   return { partners: data?.data || [], isLoading };

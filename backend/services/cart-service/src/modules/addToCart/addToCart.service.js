@@ -253,7 +253,7 @@ class addToCartService {
       message: "Cart item removed successfully",
     };
   }
- async cartByUserId(userId) {
+ async cartByUserId(userId, warehouseId) {
   if (!userId) {
     throw new AppError("user id not found", 400);
   }
@@ -303,6 +303,18 @@ class addToCartService {
 
   const itemInfo = await itemInfoResponse.json();
 
+  // The order goes to this store, and picking another address at checkout can switch it, so a line the store
+  // can't fill is unavailable here rather than a 404 at checkout. No store yet: nothing to check against.
+  let stock = null;
+  if (warehouseId) {
+    const inventoryResponse = await axios.post(`${env.API_GATEWAY_URL}/inventory/validate`, { variantIds }, {
+      headers: { "x-warehouse-id": warehouseId },
+    }).catch(() => {
+      throw new AppError("Couldn't check the items in your bag", 502);
+    });
+    stock = new Map(inventoryResponse.data.data.map((row) => [Number(row.variant_id), availableStock(row)]));
+  }
+
   const variantMap = new Map(
     itemInfo.data.map((variant) => [
       Number(variant.id),
@@ -343,8 +355,9 @@ class addToCartService {
         Number(variant.price) *
         Number(item.quantity),
 
-      // switched off in the catalog since it was added; checkout refuses it (409)
-      available: variant.on_sale === true,
+      // switched off in the catalog since it was added (checkout refuses it, 409), or this store can't fill it
+      available: variant.on_sale === true
+        && (!stock || Number(item.quantity) <= (stock.get(Number(item.variant_id)) ?? 0)),
     };
   });
 
@@ -427,7 +440,7 @@ class addToCartService {
   // store doesn't have, is skipped. Returns the merged cart plus the skipped variant ids.
   async mergeCarts(userId, guestItems, warehouseId) {
     if (!guestItems?.length) {
-      return { ...(await this.cartByUserId(userId)), skipped: [] };
+      return { ...(await this.cartByUserId(userId, warehouseId)), skipped: [] };
     }
 
     const wanted = new Map();
@@ -474,7 +487,7 @@ class addToCartService {
       }
     });
 
-    return { ...(await this.cartByUserId(userId)), skipped };
+    return { ...(await this.cartByUserId(userId, warehouseId)), skipped };
   }
 
   // after an order (order.created) and from Clear Bag

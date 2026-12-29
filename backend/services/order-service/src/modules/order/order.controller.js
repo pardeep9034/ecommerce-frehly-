@@ -81,6 +81,7 @@ class OrderController {
         return ResponseUtil.error(res, "Invalid order ID", 400);
       }
 
+      await orderService.syncRefunds(orderId, req.user); // staff only; refunds made in the Razorpay dashboard
       const result = await orderService.getOrderDetails(orderId, req.user, { withStaffNames: true });
       // The order summary's header (business name, GSTIN): customers can't read config-service themselves.
       if (result.status === "DELIVERED") {

@@ -77,6 +77,19 @@ export default class RazorpayGateway extends IPaymentGateway {
     };
   }
 
+  // The payment's finished refunds, ours or made in the Razorpay dashboard (no webhook reaches a laptop). Pending
+  // ones are left out: they can still fail.
+  async getRefunds(paymentId) {
+    const response = await fetch(`${RAZORPAY_API}/payments/${paymentId}/refunds?count=100`, { headers: this.authHeaders() });
+    const raw = await response.json();
+    if (!response.ok) {
+      throw new AppError(raw?.error?.description || "Razorpay refund lookup failed", 502);
+    }
+    return (raw.items || [])
+      .filter((refund) => refund.status === "processed")
+      .map((refund) => ({ refundId: refund.id, amount: toRupees(refund.amount) }));
+  }
+
   // Asks Razorpay whether its order was paid: the answer when no webhook reaches us (localhost, a missed delivery).
   // An authorized payment is captured here (accounts with manual capture); a payment of another amount is not ours.
   async getPaidPayment(providerSessionId, amount) {

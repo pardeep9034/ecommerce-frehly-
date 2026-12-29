@@ -11,8 +11,9 @@ const addressPayload = {
   state: Joi.string().max(100).required(),
   country: Joi.string().max(100).required(),
   postal_code: Joi.string().max(20).required(),
-  latitude: Joi.number().precision(8).min(-90).max(90).allow(null).optional(),
-  longitude: Joi.number().precision(8).min(-180).max(180).allow(null).optional(),
+  // The map pin picks the store (nearest one); a pincode alone can't tell two stores in one zone apart.
+  latitude: Joi.number().precision(8).min(-90).max(90).required(),
+  longitude: Joi.number().precision(8).min(-180).max(180).required(),
   delivery_instructions: Joi.string().allow("", null).optional(),
   is_default: Joi.boolean().optional(),
   is_active: Joi.boolean().optional()
@@ -29,13 +30,16 @@ const schemas = {
     city: addressPayload.city.optional(),
     state: addressPayload.state.optional(),
     country: addressPayload.country.optional(),
-    postal_code: addressPayload.postal_code.optional()
-  }).min(1)
+    postal_code: addressPayload.postal_code.optional(),
+    // an edit may leave the pin alone or move it, never remove it
+    latitude: addressPayload.latitude.optional(),
+    longitude: addressPayload.longitude.optional()
+  }).min(1).and("latitude", "longitude")
 };
 
 const validateAddress = (schemaName) => {
   return (req, res, next) => {
-    const { error, value } = schemas[schemaName].validate(req.body);
+    const { error, value } = schemas[schemaName].validate(req.body, { abortEarly: false });
 
     if (error) {
       const errors = error.details.map((detail) => ({

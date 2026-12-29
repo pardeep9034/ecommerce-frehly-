@@ -27,6 +27,7 @@ paymentGateway.refund = async ({ transactionId, amount }) => {
   gatewayCalls.push({ transactionId, amount });
   return { refundId: `rfnd_chk_${gatewayCalls.length}`, status: "processed" };
 };
+paymentGateway.getRefunds = async () => []; // Retry asks first (refundSync.check.js); nothing was refunded in the dashboard
 orderService.restoreInventory = async () => {}; // test orders must not put stock on real shelves
 publisher.publish = async () => {};
 

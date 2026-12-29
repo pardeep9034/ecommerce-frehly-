@@ -41,7 +41,7 @@ class addToCartController{
     }
     async cartByUserId(req,res,next){
         try{
-            const result=await addToCartService.cartByUserId(req.user.user_id);
+            const result=await addToCartService.cartByUserId(req.user.user_id, req.headers["x-warehouse-id"]);
 
           return  responseUtil.success(res,result,"user cart fetched successfully",200)
         }catch(error){

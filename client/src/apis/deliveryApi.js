@@ -1,8 +1,8 @@
 import api from "./axiosInstance";
 
 const DeliveryApi = {
-  async fetchAvailablePartners() {
-    const response = await api.get("/delivery-partners");
+  async fetchAvailablePartners(warehouseId) {
+    const response = await api.get("/delivery-partners", { headers: { "x-warehouse-id": String(warehouseId) } });
     return response.data;
   },
   // Dashboard list: params are search, zone_id, status, online, page, limit.

@@ -1,14 +1,20 @@
 import React, { useState, useEffect } from "react";
 import { X, MapPin, Building, Globe, Mail, LocateFixed } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useSelector } from "react-redux";
 import { createAddress, updateAddress } from "../../apis/userApi";
 import { getCurrentPoint } from "@/lib/geolocation";
+import { mapsEnabled } from "@/lib/googleMaps";
 import { notify } from "@/lib/notify";
+import MapPinPicker from "./MapPinPicker";
 
 // `prefill` seeds a new address (e.g. { postal_code } from the location picker); `onSaved` gets the saved address.
 const AddressFormModal = ({ isOpen, onClose, initialData, prefill, onSaved }) => {
   const queryClient = useQueryClient();
   const [locating, setLocating] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
+  const [mapMounted, setMapMounted] = useState(false); // kept after the first open: one map load per form
+  const deliveryPoint = useSelector((state) => state.location.current); // where the map starts for a new address
   const [formData, setFormData] = useState({
     full_name: "",
     phone: "",
@@ -54,7 +60,13 @@ const AddressFormModal = ({ isOpen, onClose, initialData, prefill, onSaved }) =>
     }
   }, [initialData, isOpen]); // eslint-disable-line react-hooks/exhaustive-deps -- prefill is read when the form opens
 
-  // Pins the address to where the customer is standing. Only on request: they may be adding an address elsewhere.
+  const pinned = formData.latitude != null && formData.longitude != null;
+  const openMap = () => {
+    setMapMounted(true);
+    setMapOpen(true);
+  };
+
+  // No maps key: pin to where the customer is standing, the only point we can get.
   const pinHere = async () => {
     setLocating(true);
     try {
@@ -92,7 +104,10 @@ const AddressFormModal = ({ isOpen, onClose, initialData, prefill, onSaved }) =>
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    mutation.mutate(formData);
+    if (formData.latitude == null) return notify.error("Pin the address on the map first");
+    // an edit starts from the saved row; the server refuses its id, owner and timestamps
+    const { id, user_id, created_at, updated_at, ...data } = formData; // eslint-disable-line no-unused-vars
+    mutation.mutate(data);
   };
 
   if (!isOpen) return null;
@@ -246,19 +261,19 @@ const AddressFormModal = ({ isOpen, onClose, initialData, prefill, onSaved }) =>
                 />
             </div>
 
-            {/* Exact spot */}
+            {/* Map pin: required, it decides which store delivers */}
             <div className="flex flex-wrap items-center gap-3">
                 <button
                     type="button"
-                    onClick={pinHere}
+                    onClick={mapsEnabled ? openMap : pinHere}
                     disabled={locating}
                     className="flex items-center gap-2 rounded-2xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-xs font-black uppercase tracking-widest text-primary hover:bg-primary/10 transition-colors disabled:opacity-60"
                 >
-                    <LocateFixed className="h-4 w-4" />
-                    {locating ? "Locating..." : "I'm at this address"}
+                    {mapsEnabled ? <MapPin className="h-4 w-4" /> : <LocateFixed className="h-4 w-4" />}
+                    {locating ? "Locating..." : mapsEnabled ? (pinned ? "Move pin" : "Pin on map") : "I'm at this address"}
                 </button>
-                <span className="text-xs font-bold text-slate-400">
-                    {formData.latitude != null ? "Location pinned ✓" : "Optional: pins your exact spot for the delivery partner"}
+                <span className={`text-xs font-bold ${pinned ? "text-primary" : "text-destructive"}`}>
+                    {pinned ? "Location pinned ✓" : "Required: pin the exact spot so the nearest store delivers"}
                 </span>
             </div>
 
@@ -313,14 +328,29 @@ const AddressFormModal = ({ isOpen, onClose, initialData, prefill, onSaved }) =>
             <button
                 form="addressForm"
                 type="submit"
-                disabled={mutation.isPending}
-                className="rounded-2xl bg-primary px-8 py-3.5 text-xs font-black uppercase tracking-widest text-white hover:bg-primary/90 hover:shadow-xl hover:shadow-success/20 active:scale-95 transition-all outline-none"
+                disabled={mutation.isPending || !pinned}
+                className="rounded-2xl bg-primary px-8 disabled:opacity-50 py-3.5 text-xs font-black uppercase tracking-widest text-white hover:bg-primary/90 hover:shadow-xl hover:shadow-success/20 active:scale-95 transition-all outline-none"
             >
                 {mutation.isPending ? "Saving..." : "Save Address"}
             </button>
         </div>
 
       </div>
+      {mapMounted && (
+        <MapPinPicker
+          open={mapOpen}
+          start={pinned
+            ? { lat: Number(formData.latitude), lng: Number(formData.longitude) }
+            : deliveryPoint?.lat != null ? { lat: deliveryPoint.lat, lng: deliveryPoint.lng } : null}
+          title="Pin this address"
+          confirmLabel="Use this spot"
+          onConfirm={({ lat, lng }) => {
+            setFormData((prev) => ({ ...prev, latitude: lat, longitude: lng }));
+            setMapOpen(false);
+          }}
+          onClose={() => setMapOpen(false)}
+        />
+      )}
     </div>
   );
 };

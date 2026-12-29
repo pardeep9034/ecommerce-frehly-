@@ -100,6 +100,11 @@ export default class MockGateway extends IPaymentGateway {
     return null;
   }
 
+  // The mock has no dashboard, so nothing is ever refunded outside the app.
+  async getRefunds() {
+    return [];
+  }
+
   async refund({ transactionId, amount }) {
     return {
       refundId: `mock_refund_${crypto.randomBytes(8).toString("hex")}`,

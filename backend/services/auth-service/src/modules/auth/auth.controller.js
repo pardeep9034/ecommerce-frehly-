@@ -9,6 +9,12 @@ const COOKIE_OPTIONS = {
 };
 const PERSISTENT_REFRESH_COOKIE = { ...COOKIE_OPTIONS, maxAge: 7 * 24 * 60 * 60 * 1000 }; // 7 days
 
+// One refresh cookie per app area (client sends x-auth-area from the URL), so a customer, a super admin, store staff
+// and a partner can be signed in in one browser without each login replacing the last one's cookie.
+// The storefront keeps the original name. Anything else in the header falls back to it.
+const AREA_COOKIES = { admin: "refreshToken_admin", store: "refreshToken_store", partner: "refreshToken_partner" };
+export const refreshCookieName = (req) => AREA_COOKIES[req.headers["x-auth-area"]] || "refreshToken";
+
 class AuthController {
 
   async signup(req, res, next) {
@@ -36,7 +42,7 @@ class AuthController {
       const result = await AuthService.register(req,req.body);
       
         if (result.data?.refreshToken) {
-        res.cookie("refreshToken", result.data.refreshToken, PERSISTENT_REFRESH_COOKIE);
+        res.cookie(refreshCookieName(req), result.data.refreshToken, PERSISTENT_REFRESH_COOKIE);
       }
       return ResponseUtil.success(res, { user: result.user }, result.message, 200);
     } catch (error) {
@@ -65,7 +71,7 @@ class AuthController {
       const result = await AuthService.loginWithPassword(identifier, password,guest_cart,warehouseId, deviceId, userAgent );
       // rememberMe === false → session cookie (cleared when the browser closes).
       // Omitted/true → persistent 7-day cookie, same as before this flag existed.
-      res.cookie("refreshToken", result.data.refreshToken, rememberMe === false ? COOKIE_OPTIONS : PERSISTENT_REFRESH_COOKIE);
+      res.cookie(refreshCookieName(req), result.data.refreshToken, rememberMe === false ? COOKIE_OPTIONS : PERSISTENT_REFRESH_COOKIE);
       return ResponseUtil.success(res, result.data, result.message, 200);
     } catch (error) {
       next(error);
@@ -76,7 +82,7 @@ class AuthController {
 
   async refreshToken(req, res, next) {
     try {
-      const refreshToken = req.cookies.refreshToken;
+      const refreshToken = req.cookies[refreshCookieName(req)];
       const result = await AuthService.refreshToken(refreshToken);
       // ponytail: always reissues as persistent — the browser doesn't echo back
       // whether the original cookie was session-only, so a non-remembered login
@@ -84,7 +90,7 @@ class AuthController {
       // on the first silent refresh. Harmless today (nothing calls this route
       // proactively), but a real fix needs a "remembered" flag stored per
       // refresh-token record in the DB.
-      res.cookie("refreshToken", result.data.refreshToken, PERSISTENT_REFRESH_COOKIE);
+      res.cookie(refreshCookieName(req), result.data.refreshToken, PERSISTENT_REFRESH_COOKIE);
       return ResponseUtil.success(res, { accessToken: result.data.accessToken }, result.message, 200);
     } catch (error) {
       next(error);
@@ -141,12 +147,12 @@ class AuthController {
   async logout(req, res, next) {
     try {
       const accessToken = req.headers.authorization?.split(" ")[1] || null;
-      const refreshToken = req.cookies?.refreshToken || null;
+      const refreshToken = req.cookies?.[refreshCookieName(req)] || null;
       const userId = req.user?.id;
 
       const result = await AuthService.logout(userId, accessToken, refreshToken);
 
-      res.clearCookie("refreshToken", COOKIE_OPTIONS);
+      res.clearCookie(refreshCookieName(req), COOKIE_OPTIONS);
       return ResponseUtil.success(res, null, result.message, 200);
     } catch (error) {
       logger.error(`Logout error: ${error.message}`);
@@ -156,7 +162,7 @@ class AuthController {
   async logoutFromAllDevices(req, res, next) {
     try {
       const result = await AuthService.logoutFromAllDevices(req.user.id);
-      res.clearCookie("refreshToken", COOKIE_OPTIONS); // this device's token is revoked too
+      res.clearCookie(refreshCookieName(req), COOKIE_OPTIONS); // this device's token is revoked too
       return ResponseUtil.success(res, result.data, result.message, 200);
     } catch (error) {
       next(error);
@@ -165,7 +171,7 @@ class AuthController {
 
   async logoutOtherDevices(req, res, next) {
     try {
-      const result = await AuthService.logoutOtherDevices(req.user.id, req.cookies?.refreshToken);
+      const result = await AuthService.logoutOtherDevices(req.user.id, req.cookies?.[refreshCookieName(req)]);
       return ResponseUtil.success(res, result.data, result.message, 200);
     } catch (error) {
       next(error);
@@ -174,7 +180,7 @@ class AuthController {
 
   async changePassword(req, res, next) {
     try {
-      const result = await AuthService.changePassword(req.user.id, req.body, req.cookies?.refreshToken);
+      const result = await AuthService.changePassword(req.user.id, req.body, req.cookies?.[refreshCookieName(req)]);
       return ResponseUtil.success(res, result.data, result.message, 200);
     } catch (error) {
       next(error);

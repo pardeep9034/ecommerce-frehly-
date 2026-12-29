@@ -59,6 +59,15 @@ export default class IPaymentGateway {
   }
 
   /**
+   * The finished refunds of a payment, whoever made them (this app or the gateway's dashboard).
+   * @param {string} transactionId
+   * @returns {Promise<Array<{ refundId: string, amount: number }>>}
+   */
+  async getRefunds(transactionId) {
+    throw new Error("IPaymentGateway.getRefunds() must be implemented");
+  }
+
+  /**
    * A single-use, fixed-amount UPI QR the rider shows at the door (pay on delivery).
    * @param {{ orderId: string|number, orderNumber: string, amount: number, closeBy: Date }} params
    * @returns {Promise<{ qrId: string, imageUrl: string, raw: object }>}

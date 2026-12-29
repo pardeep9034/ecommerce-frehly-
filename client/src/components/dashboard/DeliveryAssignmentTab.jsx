@@ -61,7 +61,7 @@ const DeliveryAssignmentTab = ({ order }) => {
   const [slotId, setSlotId] = useState("");
   const needsAssignment = order.status === "READY_FOR_ASSIGNMENT";
 
-  const { partners, isLoading: loadingPartners } = useAvailablePartners(needsAssignment);
+  const { partners, isLoading: loadingPartners } = useAvailablePartners(needsAssignment, order.warehouse_id);
   const { slots, isLoading: loadingSlots } = useDeliverySlots(needsAssignment);
   const assignDelivery = useAssignDelivery(order.id);
 
