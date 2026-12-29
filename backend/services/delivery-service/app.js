@@ -4,6 +4,7 @@ import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import dotenv from "dotenv";
 import cookieParser from "cookie-parser";
+import { readBodyFirst } from "./src/middleware/upload.js";
 import ResponseUtil from "./src/utils/response.js";
 import deliveryRoutes from "./src/modules/delivery/delivery.routes.js";
 import deliveryPartnerRoutes from "./src/modules/deliveryPartner/deliveryPartner.routes.js";
@@ -36,6 +37,7 @@ const limiter = rateLimit({
   legacyHeaders: false,
   skip: () => process.env.NODE_ENV === "development" 
 });
+app.use(readBodyFirst); // above the limiter: a 429 is a refusal too
 app.use(limiter);
 
 /* ================= BODY PARSER ================= */

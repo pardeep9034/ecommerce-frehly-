@@ -16,7 +16,9 @@ const registerProxies = (app) => {
         on:{
           error: (err, req, res) => {
             logger.error(`Error proxying request to ${service.name}: ${err.message}`);
-            res.status(500).send("service temprorarily unavailable");
+            // The service may already have answered (it refused an upload without reading it, then closed).
+            // Answering again throws ERR_HTTP_HEADERS_SENT here, which takes the whole gateway down.
+            if (!res.headersSent) res.status(500).send("service temprorarily unavailable");
           }
 
         }

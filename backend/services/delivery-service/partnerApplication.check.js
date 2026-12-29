@@ -91,6 +91,14 @@ try {
 
   // ---- upload rules ----
   assert.equal((await call("PUT", "/me/documents/PHOTO", A)).status, 400, "no file");
+  // A big file refused before it is read, through the gateway: every try must get the 401, not a broken pipe.
+  const unread = new Blob([Buffer.alloc(3_000_000)], { type: "image/png" });
+  for (let i = 0; i < 10; i++) {
+    const form = new FormData();
+    form.append("file", unread, "x");
+    const res = await fetch("http://api-gateway:4000/delivery-partners/applications/me/documents/PHOTO", { method: "PUT", body: form });
+    assert.equal(res.status, 401, "big refused upload");
+  }
   assert.equal((await upload(A, "PHOTO", Buffer.from("MZ\x90\x00 not an image"), "image/jpeg")).status, 415, ".exe renamed .jpg");
   assert.equal((await upload(A, "PHOTO", Buffer.from("hello"), "text/plain")).status, 415, "declared type not allowed");
   assert.equal((await upload(A, "PHOTO", JPEG, "image/png")).status, 415, "bytes are a JPEG, declared PNG");

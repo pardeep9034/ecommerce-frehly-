@@ -19,7 +19,7 @@ const [A_USER, B_USER, SUSPENDED_USER] = [993001, 993002, 993003];
 const NO_PARTNER_USER = 993004;
 const NO_ID = "00000000-0000-4000-8000-000000000000";
 
-const tokenFor = (userId, role = "DELIVERY_PARTNER") => jwt.sign({ user_id: userId, phone: `99900${userId}`, role }, env.JWT_SECRET, { expiresIn: "5m" });
+const tokenFor = (userId, role = "DELIVERY_PARTNER", claims = {}) => jwt.sign({ user_id: userId, phone: `99900${userId}`, role, ...claims }, env.JWT_SECRET, { expiresIn: "5m" });
 const call = async (method, urlPath, token, json) => {
   const headers = token ? { authorization: `Bearer ${token}` } : {};
   if (json !== undefined) headers["content-type"] = "application/json";
@@ -55,8 +55,8 @@ try {
 
   const makeOrder = async (n) => {
     const [{ id }] = await sql(
-      `INSERT INTO orders (order_number, user_id, status, subtotal, total_amount, payment_status, created_at, updated_at)
-       VALUES (:num, 993900, 'ASSIGNED', 10, 10, 'SUCCESS', now(), now()) RETURNING id`, { num: `CHK-PM-${n}` });
+      `INSERT INTO orders (order_number, user_id, warehouse_id, status, subtotal, total_amount, payment_status, created_at, updated_at)
+       VALUES (:num, 993900, 1, 'ASSIGNED', 10, 10, 'SUCCESS', now(), now()) RETURNING id`, { num: `CHK-PM-${n}` });
     await sql(
       `INSERT INTO order_items (order_id, product_id, variant_id, product_name, variant_name, unit, quantity, mrp, selling_price, line_total, status, created_at)
        VALUES (:id, 1, 1, 'Potato', 'Potato - kg', 'kg', 2, 10, 10, 20, 'READY', now()),
@@ -193,7 +193,7 @@ try {
   const storeHandover = async (assignment, code = pickupCode(assignment.id)) => {
     const res = await fetch(`http://localhost:${env.PORT}/handle-orders/assignments/${assignment.id}/update-status`, {
       method: "POST",
-      headers: { authorization: `Bearer ${tokenFor(STAFF_USER, "ADMIN")}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${tokenFor(STAFF_USER, "ADMIN", { warehouse_id: 1 })}`, "content-type": "application/json" },
       body: JSON.stringify({ status: "PICKED_UP", pickup_code: code }),
     });
     return { status: res.status, body: await res.json().catch(() => null) };
@@ -293,7 +293,7 @@ try {
     });
     return { status: res.status, body: await res.json().catch(() => null) };
   };
-  const tokenAdmin = tokenFor(992999, "ADMIN");
+  const tokenAdmin = tokenFor(992999, "ADMIN", { warehouse_id: 1 });
   const tokenCustomer = tokenFor(NO_PARTNER_USER, "CUSTOMER");
   const requestHandover = (token, assignment, to, extra = {}) =>
     hand(`/assignments/${assignment.id}/handover`, token, { new_delivery_partner_id: to.id, reason: "Bike broke down", ...extra });

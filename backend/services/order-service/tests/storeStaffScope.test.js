@@ -22,8 +22,9 @@ test("store staff without a store in their token are refused", () => {
   assert.throws(() => orderService.validateOrderAccess(order(7), { ...staff, warehouse_id: null }), /No store/);
 });
 
-test("admins and the order's customer are unchanged", () => {
-  assert.doesNotThrow(() => orderService.validateOrderAccess(order(8), { user_id: 1, role: "ADMIN" }));
+test("a store manager sees only their own store; super admin and the customer are unchanged", () => {
+  assert.doesNotThrow(() => orderService.validateOrderAccess(order(8), { user_id: 1, role: "SUPER_ADMIN" }));
+  assert.throws(() => orderService.validateOrderAccess(order(8), { user_id: 2, role: "ADMIN", warehouse_id: 7 }), /do not have access/);
   assert.doesNotThrow(() => orderService.validateOrderAccess(order(8), { user_id: 50, role: "CUSTOMER" }));
   assert.throws(() => orderService.validateOrderAccess(order(8), { user_id: 51, role: "CUSTOMER" }), /do not have access/);
 });
@@ -78,6 +79,6 @@ test("the order list is forced to the staff member's store", async (t) => {
   await orderService.getAllOrders({ user_id: "50" }, staff);
   assert.equal(where.warehouse_id, 7, "a customer's orders can't be listed across stores");
 
-  await orderService.getAllOrders({ warehouse_id: "8" }, { user_id: 1, role: "ADMIN" });
-  assert.equal(where.warehouse_id, 8, "admins still pick the store");
+  await orderService.getAllOrders({ warehouse_id: "8" }, { user_id: 1, role: "SUPER_ADMIN" });
+  assert.equal(where.warehouse_id, 8, "a super admin still picks the store");
 });

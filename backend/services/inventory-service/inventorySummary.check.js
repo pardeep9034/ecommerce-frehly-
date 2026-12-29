@@ -17,9 +17,9 @@ app.use("/inventory", inventoryRoutes);
 const server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
 const base = `http://127.0.0.1:${server.address().port}/inventory/summary`;
 
-const token = (role) => `Bearer ${jwt.sign({ user_id: 1, role }, env.JWT_SECRET, { expiresIn: "1m" })}`;
-const get = async (query = "", role = "ADMIN") => {
-  const res = await fetch(`${base}${query}`, { headers: role ? { authorization: token(role) } : {} });
+const token = (role, claims = {}) => `Bearer ${jwt.sign({ user_id: 1, role, ...claims }, env.JWT_SECRET, { expiresIn: "1m" })}`;
+const get = async (query = "", role = "SUPER_ADMIN", claims = {}) => {
+  const res = await fetch(`${base}${query}`, { headers: role ? { authorization: token(role, claims) } : {} });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
 
@@ -50,7 +50,7 @@ try {
   const one = await get(`?warehouse_id=${w1.id}`);
   assert.equal(one.status, 200, JSON.stringify(one.body));
   assert.deepEqual(one.body.data, { total: 3, low: 1, out: 1, reserved: 9 });
-  assert.deepEqual((await get(`?warehouse_id=${w2.id}`, "OPS_STAFF")).body.data, { total: 2, low: 1, out: 1, reserved: 0 });
+  assert.deepEqual((await get(`?warehouse_id=${w2.id}`, "OPS_STAFF", { warehouse_id: w2.id })).body.data, { total: 2, low: 1, out: 1, reserved: 0 });
 
   const all = (await get("?warehouse_id=")).body.data;
   assert.deepEqual(

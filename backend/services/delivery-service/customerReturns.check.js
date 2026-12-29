@@ -17,10 +17,10 @@ assert.notEqual(env.NODE_ENV, "production", "dev only");
 
 const RIDER_USER = 994002;
 const CUSTOMER = 994901;
-const tokenFor = (userId, role) => jwt.sign({ user_id: userId, phone: `99900${userId}`, role }, env.JWT_SECRET, { expiresIn: "5m" });
+const tokenFor = (userId, role, claims = {}) => jwt.sign({ user_id: userId, phone: `99900${userId}`, role, ...claims }, env.JWT_SECRET, { expiresIn: "5m" });
 const tokens = {
   rider: tokenFor(RIDER_USER, "DELIVERY_PARTNER"),
-  admin: tokenFor(994999, "ADMIN"),
+  admin: tokenFor(994999, "ADMIN", { warehouse_id: 1 }), // manager of the store the test orders are in
   customer: tokenFor(CUSTOMER, "CUSTOMER"),
   stranger: tokenFor(CUSTOMER + 1, "CUSTOMER"),
 };

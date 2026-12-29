@@ -10,6 +10,20 @@ const parser = multer({
     ALLOWED_MIMES.includes(file.mimetype) ? cb(null, true) : cb(new AppError("Only JPEG, PNG or PDF files are allowed", 415)),
 }).single("file");
 
+// A file upload can be refused before anyone reads it (rate limit, no token, wrong role). Replying right away closes
+// the gateway's connection while it is still sending, so the caller gets a broken pipe instead of the answer: read
+// the rest first. Mounted on the app, so every upload route and every refusal is covered.
+export const readBodyFirst = (req, res, next) => {
+  if (!req.is("multipart/form-data")) return next();
+  const reply = res.json.bind(res);
+  res.json = (body) => {
+    if (req.complete) return reply(body);
+    req.once("end", () => reply(body)).resume();
+    return res;
+  };
+  next();
+};
+
 const uploadDocument = (req, res, next) =>
   parser(req, res, (error) => {
     if (error) {

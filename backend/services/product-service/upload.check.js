@@ -34,6 +34,9 @@ let url;
 
 try {
   assert.equal((await upload(png, "image/png", null)).status, 401, "no token");
+  // A big file refused before it is read: every try must get the 401, and the gateway must survive it.
+  const unread = Buffer.alloc(3_000_000);
+  for (let i = 0; i < 10; i++) assert.equal((await upload(unread, "image/png", null)).status, 401, "big refused upload");
   assert.equal((await upload(png, "image/png", token("ADMIN"))).status, 403, "store manager can't upload");
   assert.equal((await upload(png, "image/png", token("OPS_STAFF"))).status, 403, "ops staff can't upload");
   // Matched on the message: sharp would refuse this too (415), but later, after the bytes reached the decoder.

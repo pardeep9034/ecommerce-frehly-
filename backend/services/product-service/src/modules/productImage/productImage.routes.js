@@ -18,8 +18,20 @@ router.use("/files", express.static(IMAGE_DIR, {
     setHeaders: (res) => res.set("Cross-Origin-Resource-Policy", "cross-origin"),
 }));
 
+// A refusal (no token, wrong role) is decided before the file is read. Replying right away closes the gateway's
+// connection while it is still sending, so the caller gets a broken pipe instead of the 401 / 403: read the rest first.
+const readBodyFirst = (req, res, next) => {
+    const reply = res.json.bind(res);
+    res.json = (body) => {
+        if (req.complete) return reply(body);
+        req.once("end", () => reply(body)).resume();
+        return res;
+    };
+    next();
+};
+
 // Upload one image (JPEG/PNG/WebP, 5 MB); returns { url } to put in image_url or a brand's logo_url.
-router.post("/upload", superAdminOnly, uploadImage, productImageController.uploadImage);
+router.post("/upload", readBodyFirst, superAdminOnly, uploadImage, productImageController.uploadImage);
 
 /* ---- GET ---- */
 // Get all images for a product
